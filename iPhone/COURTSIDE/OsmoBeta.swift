@@ -243,6 +243,10 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
 // Deliberately limited to <= 3 observations/s. A missing target makes the controller stop.
 // This is a center-of-people heuristic, NOT DJI ActiveTrack nor ball tracking.
 final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
+    // HaishinKit 2.2.x MediaMixerOutput track contract.
+    let videoTrackId: UInt8? = 0
+    let audioTrackId: UInt8? = nil
+    func selectTrack(_ id: UInt8?, mediaType: CMFormatDescription.MediaType) async {}
     private let visionQueue = DispatchQueue(label: "it.battv.om6.vision", qos: .utility)
     private let mutex = NSLock()
     private var enabled = false
