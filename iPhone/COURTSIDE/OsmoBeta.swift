@@ -10,11 +10,20 @@ import Vision
 // BAT TV experimental OM6 support. Independent from match BLE and broadcast graphics.
 // The OM6 protocol below is UNOFFICIAL: it must be validated on the physical unit.
 // No DJI SDK, DJI Mimo, private iOS APIs, or imported proprietary code is used.
+struct OsmoCandidate: Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    let alreadyConnected: Bool
+}
+
 @MainActor
 final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published private(set) var status = "OM6 beta · non collegato"
     @Published private(set) var connected = false
     @Published private(set) var playersSeen = 0
+    @Published private(set) var candidates: [OsmoCandidate] = []
+    @Published private(set) var bleSeenCount = 0
+    @Published private(set) var diagnosticNames: [String] = []
     @Published var automatic = false {
         didSet {
             if !automatic { stopMotion() }
@@ -25,6 +34,12 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
 
     private var central: CBCentralManager!
     private var device: CBPeripheral?
+    private var scannedPeripherals: [UUID: CBPeripheral] = [:]
+    private var knownGimbalUUID: UUID? {
+        guard let value = UserDefaults.standard.string(forKey: "bat.om6.ble.lastPeripheral") else { return nil }
+        return UUID(uuidString: value)
+    }
+    private var scanTimer: Timer?
     private var writeCharacteristic: CBCharacteristic?
     private var notifyCharacteristic: CBCharacteristic?
     private let serviceUUID = CBUUID(string: "FFF0")
@@ -52,20 +67,100 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
     }
 
     func scan() {
-        guard central.state == .poweredOn else {
+        switch central.state {
+        case .unknown, .resetting:
             pendingScan = true
-            status = "Attendo Bluetooth iPhone…"
+            status = "Bluetooth in avvio: riprovo automaticamente…"
+            return
+        case .poweredOn:
+            break
+        case .poweredOff:
+            status = "Bluetooth spento nelle Impostazioni iPhone"
+            return
+        case .unauthorized:
+            status = "Bluetooth negato: autorizza BAT TV OM6 Beta in Privacy e sicurezza"
+            return
+        default:
+            status = "Bluetooth non disponibile"
             return
         }
         pendingScan = false
-        status = "Cerco OM6…"
+        central.stopScan()
+        scanTimer?.invalidate()
+        scannedPeripherals.removeAll()
+        candidates.removeAll()
+        diagnosticNames.removeAll()
+        bleSeenCount = 0
+
+        // Devices connected to iOS are not guaranteed to advertise again.
+        // Discover the system-connected FFF0 devices before starting an advertisement scan.
+        for peripheral in central.retrieveConnectedPeripherals(withServices: [serviceUUID]) {
+            addCandidate(peripheral, advertisedName: peripheral.name, alreadyConnected: true, trustedByService: true)
+        }
+        if let knownGimbalUUID {
+            for peripheral in central.retrievePeripherals(withIdentifiers: [knownGimbalUUID]) {
+                addCandidate(peripheral, advertisedName: peripheral.name,
+                             alreadyConnected: peripheral.state == .connected, trustedByService: true)
+            }
+        }
+        status = candidates.isEmpty ? "Cerco OM6 via Bluetooth…" :
+            "OM6 trovato tra i dispositivi già conosciuti: selezionalo"
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        scanTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.central.stopScan()
+                if !self.connected {
+                    self.status = self.candidates.isEmpty
+                        ? "Nessun OM6 BLE rilevato. Chiudi DJI Mimo, riaccendi OM6 e riprova."
+                        : "Seleziona un OM6 nell'elenco per collegarlo."
+                }
+            }
+        }
+    }
+
+    private func addCandidate(_ peripheral: CBPeripheral, advertisedName: String?,
+                              alreadyConnected: Bool, trustedByService: Bool = false) {
+        let displayName = (advertisedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = displayName.lowercased().replacingOccurrences(of: " ", with: "")
+        let looksLikeOsmo = normalized.hasPrefix("om6") || normalized.hasPrefix("djiom6")
+            || normalized.contains("osmomobile6")
+        guard looksLikeOsmo || trustedByService else { return }
+        let name = displayName.isEmpty ? "Dispositivo BLE con servizio FFF0" : displayName
+        scannedPeripherals[peripheral.identifier] = peripheral
+        let candidate = OsmoCandidate(id: peripheral.identifier, name: name,
+                                      alreadyConnected: alreadyConnected)
+        if let index = candidates.firstIndex(where: { $0.id == peripheral.identifier }) {
+            candidates[index] = candidate
+        } else {
+            candidates.append(candidate)
+        }
+        status = "OM6 individuato: selezionalo nell'elenco"
+    }
+
+    func connect(to candidateId: UUID) {
+        guard let peripheral = scannedPeripherals[candidateId] else { return }
+        emergencyStop()
+        central.stopScan()
+        scanTimer?.invalidate()
+        if let device, device.identifier != peripheral.identifier {
+            central.cancelPeripheralConnection(device)
+        }
+        device = peripheral
+        writeCharacteristic = nil
+        notifyCharacteristic = nil
+        connected = false
+        peripheral.delegate = self
+        status = "Collego " + (peripheral.name ?? "OM6") + "…"
+        // Also valid for a peripheral already connected to iOS but not to this app.
+        central.connect(peripheral, options: nil)
     }
 
     func disconnect() {
         automatic = false
         stopMotion()
         central.stopScan()
+        scanTimer?.invalidate()
         if let device { central.cancelPeripheralConnection(device) }
         self.device = nil
         connected = false
@@ -184,16 +279,18 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let name = (peripheral.name ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? "").lowercased()
-        guard name.hasPrefix("om6") || name.contains("osmo mobile 6") else { return }
-        central.stopScan()
-        status = "Collego " + (peripheral.name ?? "OM6")
-        device = peripheral
-        peripheral.delegate = self
-        central.connect(peripheral, options: nil)
+        bleSeenCount += 1
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+            ?? peripheral.name ?? ""
+        if !name.isEmpty && !diagnosticNames.contains(name) && diagnosticNames.count < 8 {
+            diagnosticNames.append(name)
+        }
+        addCandidate(peripheral, advertisedName: name, alreadyConnected: false)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        status = "OM6 BLE collegato: controllo servizi…"
+        peripheral.delegate = self
         peripheral.discoverServices([serviceUUID])
     }
 
@@ -231,6 +328,7 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
         if let notifyCharacteristic { peripheral.setNotifyValue(true, for: notifyCharacteristic) }
         sequence = 0
         connected = true
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: "bat.om6.ble.lastPeripheral")
         status = "OM6 collegato · prova rotazione"
     }
 
@@ -300,6 +398,22 @@ struct OsmoBetaPanel: View {
                     Button("Cerca OM6") { controller.scan() }
                     Button("Scollega") { controller.disconnect() }
                 }.buttonStyle(.bordered)
+                if !controller.candidates.isEmpty {
+                    ForEach(controller.candidates) { candidate in
+                        Button("Collega \(candidate.name)\(candidate.alreadyConnected ? " (già collegato)" : "")") {
+                            controller.connect(to: candidate.id)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(controller.connected)
+                    }
+                }
+                Text("Dispositivi BLE visti: \(controller.bleSeenCount)")
+                    .font(.caption2)
+                if !controller.diagnosticNames.isEmpty {
+                    Text("Nomi rilevati: " + controller.diagnosticNames.joined(separator: ", "))
+                        .font(.caption2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Button("◀ prova") { controller.nudge(-1) }
                         .disabled(!controller.connected || controller.automatic)
