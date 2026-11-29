@@ -29,7 +29,7 @@ Branch: `beta/om6-autofollow`. La beta non va unita a `main` né pubblicata senz
 ## Procedura prova in sicurezza
 1. Montare e bilanciare l'iPhone 15 Pro sull'OM6; lasciare area di rotazione libera.
 2. Aprire la **beta**, selezionare Camera; non aprire DJI Mimo nello stesso momento.
-3. Toccare `OM6 β`, poi `Cerca OM6` e osservare lo stato. Se non appare, riportare nome pubblicizzato e versione firmware; non indovinare i comandi.
+3. Toccare `OM6 β`, poi `Cerca OM6`: la beta cerca prima i dispositivi **già collegati ad iOS tramite BLE/FFF0** e poi esegue una scansione degli annunci Bluetooth. Se compare un candidato OM6, premere **Collega OM6...**. In caso contrario annotare `Dispositivi BLE visti`, `Nomi rilevati` e il nome visualizzato dall'iPhone. La connessione nelle Impostazioni Bluetooth non garantisce una connessione GATT accessibile tramite CoreBluetooth; chiudere DJI Mimo e spegnere/riaccendere OM6 prima di riprovare, senza cancellare immediatamente gli abbinamenti.
 4. **Senza streaming**, toccare `◀ prova` e `prova ▶` una sola volta ciascuno, verificando la direzione. Usare STOP se il movimento è inatteso.
 5. Se collegamento e movimenti sono verificati, attivare `Segui gruppo giocatori` davanti a una o due persone in palestra. Verificare che muovendo il gruppo l'inquadratura si sposti verso il centro, non nel verso opposto. Usare `Inverti rotazione` se necessario.
 6. Verificare che senza persone il gimbal smetta di muoversi; ripetere con permesso fotocamera negato, Bluetooth disconnesso e app in background.
