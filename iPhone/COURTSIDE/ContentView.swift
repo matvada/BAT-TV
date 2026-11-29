@@ -43,6 +43,9 @@ final class BATOrientation: NSObject, UIApplicationDelegate {
 
 struct ContentView: View {
     @StateObject private var camera = CameraEngine()
+    @StateObject private var osmo = OsmoBetaController()
+    @State private var activeRole = ""
+    @State private var osmoPanelOpen = false
     @State private var showFacebookProducer = false
     @State private var showSplash = true
     @State private var cameraOrientation: UIInterfaceOrientationMask = .landscapeRight
@@ -57,7 +60,23 @@ struct ContentView: View {
                 camera.setProducerVisible(true)
                 showFacebookProducer = true
                 BATOrientation.showProducer()
+            }, onRoleChange: { role in
+                activeRole = role
+                if role != "camera" {
+                    osmo.emergencyStop()
+                    camera.osmoVision.setEnabled(false)
+                }
             }).ignoresSafeArea()
+            if activeRole == "camera" {
+                VStack {
+                    HStack {
+                        OsmoBetaPanel(controller: osmo, expanded: $osmoPanelOpen)
+                        Spacer(minLength: 0)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(12)
+            }
             if showSplash {
                 BATLaunchSplash()
                     .transition(.opacity)
@@ -78,13 +97,30 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden()
         .onAppear {
+            camera.osmoVision.onPeople = { [controller = osmo] center, count in
+                controller.receivePeople(centerX: center, count: count)
+            }
             UIApplication.shared.isIdleTimerDisabled = true
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             Task { await camera.updateCameraOrientation() }
         }
+        .onChange(of: osmo.automatic) { enabled in
+            camera.osmoVision.setEnabled(enabled && activeRole == "camera" && camera.cameraReady)
+        }
+        .onChange(of: camera.cameraReady) { ready in
+            camera.osmoVision.setEnabled(ready && activeRole == "camera" && osmo.automatic)
+            if !ready { osmo.emergencyStop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            osmo.emergencyStop()
+            camera.osmoVision.setEnabled(false)
+        }
         .onDisappear {
+            osmo.disconnect()
+            camera.osmoVision.onPeople = nil
+            camera.osmoVision.setEnabled(false)
             UIApplication.shared.isIdleTimerDisabled = false
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
         }
@@ -126,7 +162,10 @@ private struct BATLaunchSplash: View {
 struct BATHybridView: UIViewRepresentable {
     let camera: CameraEngine
     let openFacebookProducer: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(camera: camera, openFacebookProducer: openFacebookProducer) }
+    let onRoleChange: (String) -> Void
+    func makeCoordinator() -> Coordinator {
+        Coordinator(camera: camera, openFacebookProducer: openFacebookProducer, onRoleChange: onRoleChange)
+    }
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(context.coordinator, name: "native")
@@ -151,6 +190,7 @@ struct BATHybridView: UIViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
         let camera: CameraEngine
         let openFacebookProducer: () -> Void
+        let onRoleChange: (String) -> Void
         weak var web: WKWebView?
         private var subscriptions = Set<AnyCancellable>()
         private var role = ""
@@ -158,9 +198,11 @@ struct BATHybridView: UIViewRepresentable {
         private var readerActive = false
         private var boardOffset = 0.0, boardStateAt = 0.0, boardSentAt = 0.0
         private var pauseObserver: NSObjectProtocol?
-        init(camera: CameraEngine, openFacebookProducer: @escaping () -> Void) {
+        init(camera: CameraEngine, openFacebookProducer: @escaping () -> Void,
+             onRoleChange: @escaping (String) -> Void) {
             self.camera = camera
             self.openFacebookProducer = openFacebookProducer
+            self.onRoleChange = onRoleChange
         }
         func attach(_ web: WKWebView) {
             self.web = web
@@ -193,6 +235,7 @@ struct BATHybridView: UIViewRepresentable {
                 guard ["", "camera", "regia", "scores"].contains(selected) else { return }
                 Task { @MainActor in
                     if readerActive { UIApplication.shared.isIdleTimerDisabled = false }; readerActive = false; reader?.stop(); await camera.stopCamera(); camera.bridge.stop(); role = selected
+                    onRoleChange(selected)
                     web?.scrollView.isScrollEnabled = selected != "camera"
                     emit(["type": "role", "role": selected, "pin": camera.bridge.pin])
                     emit(["type": "quality", "height": camera.quality])

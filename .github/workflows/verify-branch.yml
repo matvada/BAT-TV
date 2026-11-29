@@ -52,6 +52,19 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Verifica grafica ufficiale e migrazione partita
         run: tests/render-ios.sh
+      - name: Prepara IPA OM6 Beta (solo artifact, nessuna release)
+        if: github.head_ref == 'beta/om6-autofollow'
+        run: |
+          mkdir -p "$RUNNER_TEMP/om6-beta/Payload"
+          cp -R "$RUNNER_TEMP/BATDerivedData/Build/Products/Release-iphoneos/BAT tv.app" "$RUNNER_TEMP/om6-beta/Payload/"
+          ( cd "$RUNNER_TEMP/om6-beta" && zip -qry "$GITHUB_WORKSPACE/BAT-tv-OM6-Beta-unsigned.ipa" Payload )
+          unzip -t BAT-tv-OM6-Beta-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        if: github.head_ref == 'beta/om6-autofollow'
+        with:
+          name: BAT-tv-OM6-Beta-unsigned
+          path: BAT-tv-OM6-Beta-unsigned.ipa
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
