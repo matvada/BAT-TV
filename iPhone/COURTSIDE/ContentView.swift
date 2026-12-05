@@ -177,7 +177,8 @@ struct BATHybridView: UIViewRepresentable {
             camera.bridge.$status.sink { [weak self] message in self?.emit(["type": "status", "message": message]) }.store(in: &subscriptions)
             camera.$message.sink { [weak self] message in if self?.role == "camera" { self?.emit(["type": "status", "message": message]) } }.store(in: &subscriptions)
             camera.$serverURL.combineLatest(camera.$streamKey).sink { [weak self] url, key in
-                self?.emit(["type": "destination", "url": url, "key": key])
+                guard let self else { return }
+                self.emit(["type": "destination", "platform": self.camera.platform, "url": url, "key": key])
             }.store(in: &subscriptions)
         }
         func emit(_ object: [String: Any]) {
@@ -218,9 +219,15 @@ struct BATHybridView: UIViewRepresentable {
                 guard role == "camera", let ratio = object["ratio"] as? Double else { return }
                 camera.zoom(by: ratio)
             case "facebookProducer":
-                guard role == "camera" else { return }
+                guard role == "camera", camera.platform == "facebook", !camera.destinationLocked else { return }
                 openFacebookProducer()
+            case "platform":
+                guard role == "camera" else { return }
+                camera.selectPlatform(object["platform"] as? String ?? "")
+                emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
+                if camera.destinationLocked { emit(["type": "status", "message": "Ferma prima la diretta"]) }
             case "destination":
+                guard role == "camera", !camera.destinationLocked, object["platform"] as? String == camera.platform else { return }
                 camera.serverURL = object["url"] as? String ?? ""
                 camera.streamKey = object["key"] as? String ?? ""
                 camera.configureDestination()
@@ -259,7 +266,7 @@ struct BATHybridView: UIViewRepresentable {
             decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            emit(["type": "destination", "url": camera.serverURL, "key": camera.streamKey])
+            emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
             emit(["type": "quality", "height": camera.quality])
         }
         func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {

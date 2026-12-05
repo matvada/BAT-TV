@@ -85,6 +85,9 @@ final class CameraEngine: ObservableObject {
     @Published var message = "Camera spenta"
     @Published var game: Game?
     @Published var matchCode = ""
+    @Published private(set) var platform = "facebook"
+    var platformName: String { platform == "youtube" ? "YouTube" : "Facebook" }
+    var destinationLocked: Bool { publishing || connecting || reconnectTask != nil }
     @Published var serverURL = ""
     @Published var streamKey = ""
     @Published var loginVisible = true
@@ -120,9 +123,10 @@ final class CameraEngine: ObservableObject {
 
     init() {
         preview.videoGravity = .resizeAspect
-        streamKey = Secrets.load()
+        platform = UserDefaults.standard.string(forKey: "livePlatform") == "youtube" ? "youtube" : "facebook"
+        streamKey = Secrets.load(platform)
         // The address itself is not a credential. Keep the Facebook key in Keychain.
-        serverURL = UserDefaults.standard.string(forKey: "facebookRTMPSURL") ?? ""
+        serverURL = UserDefaults.standard.string(forKey: platform + "RTMPSURL") ?? (platform == "youtube" ? "rtmps://a.rtmps.youtube.com/live2" : "")
         game = bridge.game
         bridge.$game.sink { [weak self] game in self?.game = game }.store(in: &subscriptions)
         bridge.onLiveCommand = { [weak self] start in
@@ -131,9 +135,17 @@ final class CameraEngine: ObservableObject {
         bridge.onSoundCommand = { [weak self] name in self?.playSound(name) ?? false }
     }
 
+    func selectPlatform(_ value: String) {
+        guard !destinationLocked, ["facebook", "youtube"].contains(value), value != platform else { return }
+        platform = value
+        UserDefaults.standard.set(value, forKey: "livePlatform")
+        serverURL = UserDefaults.standard.string(forKey: value + "RTMPSURL") ?? (value == "youtube" ? "rtmps://a.rtmps.youtube.com/live2" : "")
+        streamKey = Secrets.load(value)
+    }
+
     func configureDestination() {
-        Secrets.save(streamKey.trimmingCharacters(in: .whitespacesAndNewlines))
-        UserDefaults.standard.set(serverURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "facebookRTMPSURL")
+        Secrets.save(streamKey.trimmingCharacters(in: .whitespacesAndNewlines), platform: platform)
+        UserDefaults.standard.set(serverURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: platform + "RTMPSURL")
     }
 
     private func captureOrientation() -> AVCaptureVideoOrientation {
@@ -285,16 +297,16 @@ final class CameraEngine: ObservableObject {
         let address = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = streamKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: address), url.scheme == "rtmps", url.host != nil else {
-            message = CameraIssue.invalidURL.localizedDescription; return
+            message = "Inserisci un URL RTMPS valido per \(platformName)"; return
         }
-        guard !key.isEmpty else { message = CameraIssue.noKey.localizedDescription; return }
+        guard !key.isEmpty else { message = "Inserisci la chiave della diretta di \(platformName)"; return }
         configureDestination()
         recoveryTimes = []
         connecting = true
         let generation = streamGeneration
         defer { if generation == streamGeneration { connecting = false } }
         do {
-            message = "Collegamento a Facebook…"
+            message = "Collegamento a \(platformName)…"
             try await connection.connect(address)
             guard generation == streamGeneration, cameraReady else { return }
             try await stream.publish(key)
@@ -302,23 +314,23 @@ final class CameraEngine: ObservableObject {
             publishing = true
             await bitrateStrategy.setCeiling(quality == 480 ? 900_000 : quality == 720 ? 1_800_000 : 3_000_000)
             bridge.setCameraStatus(ready: cameraReady, publishing: true)
-            message = "Segnale inviato. Completa i dettagli del post e premi Trasmetti in diretta su Facebook."
+            message = platform == "youtube" ? "Segnale inviato. Verifica YouTube Studio e avvia la diretta se richiesto." : "Segnale inviato. Completa i dettagli del post e premi Trasmetti in diretta su Facebook."
         } catch RTMPStream.Error.requestFailed(let response) {
             guard generation == streamGeneration else { return }
             publishing = false
             let code = response.status?.code ?? "risposta non disponibile"
-            message = "Facebook ha rifiutato l’invio (\(code)). Seleziona Software di streaming e ricopia URL e chiave."
+            message = "\(platformName) ha rifiutato l’invio (\(code)). Seleziona Software di streaming e ricopia URL e chiave."
             try? await connection.close()
         } catch RTMPStream.Error.requestTimedOut {
             guard generation == streamGeneration else { return }
             publishing = false
-            message = "Facebook non ha risposto all’invio. Controlla Software di streaming, URL, chiave e connessione."
+            message = "\(platformName) non ha risposto all’invio. Controlla Software di streaming, URL, chiave e connessione."
             try? await connection.close()
         } catch RTMPConnection.Error.requestFailed(let response) {
             guard generation == streamGeneration else { return }
             publishing = false
             let code = response.status?.code ?? "risposta non disponibile"
-            message = "Connessione Facebook rifiutata (\(code)). Controlla l’URL del server."
+            message = "Connessione \(platformName) rifiutata (\(code)). Controlla l’URL del server."
             try? await connection.close()
         } catch {
             guard generation == streamGeneration else { return }
@@ -489,7 +501,7 @@ final class CameraEngine: ObservableObject {
                     await self.bitrateStrategy.setCeiling(self.quality == 480 ? 900_000 : self.quality == 720 ? 1_800_000 : 3_000_000)
                     self.publishing = true
                     self.bridge.setCameraStatus(ready: true, publishing: true)
-                    self.message = "Invio ripristinato · verifica che Facebook abbia ripreso la diretta"
+                    self.message = "Invio ripristinato · verifica che \(self.platformName) abbia ripreso la diretta"
                     self.log.info("RTMP recovery succeeded")
                     return
                 } catch {
@@ -499,7 +511,7 @@ final class CameraEngine: ObservableObject {
                     try? await self.connection.close()
                 }
             }
-            self.message = "Invio non recuperato: controlla rete e Facebook, poi riprova. Punteggi conservati."
+            self.message = "Invio non recuperato: controlla rete e \(self.platformName), poi riprova. Punteggi conservati."
         }
     }
 }
