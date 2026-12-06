@@ -825,13 +825,13 @@ struct OsmoBetaPanel: View {
     let availableHeight: CGFloat
 
     var body: some View {
-        let panelWidth = max(0, min(336, availableWidth))
-        let panelHeight = max(0, min(440, availableHeight))
-        let headerHeight = min(50, panelHeight)
+        let panelSize = OsmoViewportLayout.panelSize(
+            availableWidth: availableWidth, availableHeight: availableHeight, expanded: expanded)
+        let headerHeight = OsmoViewportLayout.headerHeight(availableHeight: panelSize.height)
 
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("OM6 β").font(.headline).lineLimit(1)
+                Text("OM6 β").font(.headline).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 4)
                 Button("STOP") { controller.emergencyStop() }
                     .buttonStyle(.borderedProminent)
@@ -932,9 +932,7 @@ struct OsmoBetaPanel: View {
                 .accessibilityIdentifier("om6-scroll-content")
             }
         }
-        .frame(width: panelWidth,
-               height: expanded ? panelHeight : headerHeight,
-               alignment: .top)
+        .frame(width: panelSize.width, height: panelSize.height, alignment: .top)
         .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .foregroundStyle(.white)
