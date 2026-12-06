@@ -50,8 +50,6 @@ jobs:
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/BATDerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-      - name: Verifica grafica ufficiale e migrazione partita
-        run: tests/render-ios.sh
       - name: Prepara IPA OM6 Beta (solo artifact, nessuna release)
         if: github.head_ref == 'beta/om6-autofollow'
         run: |
@@ -65,6 +63,8 @@ jobs:
           name: BAT-tv-OM6-Beta-unsigned
           path: BAT-tv-OM6-Beta-unsigned.ipa
           if-no-files-found: error
+      - name: Verifica grafica ufficiale e migrazione partita
+        run: tests/render-ios.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
