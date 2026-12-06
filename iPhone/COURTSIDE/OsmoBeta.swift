@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import CoreBluetooth
+import CoreML
 import CoreMedia
 import Foundation
 import HaishinKit
@@ -10,6 +11,14 @@ import Vision
 // BAT TV experimental OM6 support. Independent from match BLE and broadcast graphics.
 // The OM6 protocol below is UNOFFICIAL: it must be validated on the physical unit.
 // No DJI SDK, DJI Mimo, private iOS APIs, or imported proprietary code is used.
+enum OsmoTrackingMode: String, CaseIterable, Identifiable {
+    case people = "Giocatori"
+    case selected = "Area selezionata"
+    case ball = "Pallone AI"
+
+    var id: String { rawValue }
+}
+
 struct OsmoCandidate: Identifiable, Equatable {
     let id: UUID
     let name: String
@@ -47,6 +56,16 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
     // Speed can be tuned from 0.75x to 2x during private tests; default is
     // deliberately faster than the first beta's 6-9 DUML units.
     @Published var followGain: Double = 1.25
+    @Published var trackingMode: OsmoTrackingMode = .people {
+        didSet {
+            guard trackingMode != oldValue else { return }
+            emergencyStop()
+            trackedBox = nil
+            trackingNote = "Seleziona un soggetto o attiva il rilevamento"
+        }
+    }
+    @Published private(set) var trackedBox: CGRect?
+    @Published private(set) var trackingNote = "Nessun soggetto selezionato"
 
     private var central: CBCentralManager!
     private var device: CBPeripheral?
@@ -294,6 +313,21 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
         sendPan(0, force: true)
     }
 
+    // Accepts only on-device Vision rectangle coordinates (origin bottom-left).
+    // No camera data is transmitted via Bluetooth.
+    func receiveObject(box: CGRect?, confidence: Float, note: String) {
+        guard trackingMode != .people else { return }
+        trackedBox = box
+        trackingNote = note
+        guard automatic, connected else { return }
+        guard let box, confidence >= 0.24 else {
+            targetSpeed = 0
+            smoothedCenter = nil
+            return
+        }
+        receivePeople(centerX: Double(box.midX), count: 1)
+    }
+
     // Receives only derived center coordinates: never sends any camera frame to BLE.
     func receivePeople(centerX: Double?, count: Int) {
         playersSeen = count
@@ -526,53 +560,252 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
     }
 }
 
-// Read-only video analysis of the *same* HaishinKit capture used by the broadcast.
-// Deliberately limited to <= 3 observations/s. A missing target makes the controller stop.
-// This is a center-of-people heuristic, NOT DJI ActiveTrack nor ball tracking.
+// On-device Vision subject tracker + Core ML COCO class "sports ball" detector.
+// Core ML weights: Apple's YOLOv3TinyInt8LUT, downloaded during CI and baked in IPA.
+// Inference NEVER changes the live stream; only local camera controls receive boxes.
+// This is not DJI ActiveTrack and is not trained specifically on BAT matches.
 final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
-    // HaishinKit 2.2.x MediaMixerOutput track contract.
     let videoTrackId: UInt8? = 0
     let audioTrackId: UInt8? = nil
     func selectTrack(_ id: UInt8?, mediaType: CMFormatDescription.MediaType) async {}
-    private let visionQueue = DispatchQueue(label: "it.battv.om6.vision", qos: .utility)
+
+    private let visionQueue = DispatchQueue(label: "it.battv.om6.vision", qos: .userInitiated)
     private let mutex = NSLock()
     private var enabled = false
     private var analyzing = false
+    private var generation = 0
     private var lastSample = 0.0
+
+    // All mutable tracker/model state below is confined to visionQueue.
+    private var mode: OsmoTrackingMode = .people
+    private var selection: CGRect?
+    private let sequence = VNSequenceRequestHandler()
+    private var objectRequest: VNTrackObjectRequest?
+    private var detectorRequest: VNCoreMLRequest?
+    private var detectorAttempted = false
+    private var detectorError: String?
+    private var lastDetectAt = 0.0
+    private var lastKnownBox: CGRect?
+    private var lastReliableAt = 0.0
+
     @MainActor var onPeople: ((Double?, Int) -> Void)?
+    @MainActor var onTarget: ((CGRect?, Float, String) -> Void)?
 
     func setEnabled(_ value: Bool) {
         mutex.lock()
+        if enabled != value { generation += 1 }
         enabled = value
         mutex.unlock()
+    }
+
+    func setMode(_ next: OsmoTrackingMode) {
+        mutex.lock()
+        generation += 1
+        mutex.unlock()
+        visionQueue.async { [weak self] in
+            guard let self else { return }
+            self.mode = next
+            self.objectRequest = nil
+            self.lastKnownBox = nil
+            self.selection = nil
+            self.lastDetectAt = 0
+            self.lastReliableAt = 0
+            self.emitTarget(nil, confidence: 0, note: next == .selected ?
+                "Disegna un rettangolo sull'anteprima" : "Cerco il pallone nell'immagine…")
+        }
+    }
+
+    func select(_ rawRect: CGRect) {
+        // Input rect is normalized to the camera image, with Vision's bottom-left origin.
+        let x = max(0, min(1, rawRect.minX))
+        let y = max(0, min(1, rawRect.minY))
+        let rect = CGRect(x: x, y: y,
+                          width: max(0, min(1 - x, rawRect.width)),
+                          height: max(0, min(1 - y, rawRect.height)))
+        guard rect.width >= 0.025 && rect.height >= 0.025 else { return }
+        mutex.lock()
+        generation += 1
+        mutex.unlock()
+        visionQueue.async { [weak self] in
+            guard let self else { return }
+            self.mode = .selected
+            self.selection = rect
+            self.objectRequest = nil
+            self.lastKnownBox = rect
+            self.lastReliableAt = 0
+            self.emitTarget(rect, confidence: 1, note: "Area selezionata · inizializzo tracking")
+        }
+    }
+
+    // A trained ball detector is loaded once from the bundled .mlmodelc.
+    // The "sports ball" COCO label covers various sporting balls.
+    private func loadBallModelIfNeeded() -> VNCoreMLRequest? {
+        if let detectorRequest { return detectorRequest }
+        if detectorAttempted { return nil }
+        detectorAttempted = true
+        do {
+            guard let url = Bundle.main.url(forResource: "YOLOv3TinyInt8LUT", withExtension: "mlmodelc")
+            else {
+                detectorError = "Modello Core ML non incluso nella beta"
+                return nil
+            }
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = .all
+            let model = try MLModel(contentsOf: url, configuration: configuration)
+            let visionModel = try VNCoreMLModel(for: model)
+            let request = VNCoreMLRequest(model: visionModel)
+            request.imageCropAndScaleOption = .scaleFit
+            detectorRequest = request
+            return request
+        } catch {
+            detectorError = "Caricamento modello pallone: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    private func emitTarget(_ box: CGRect?, confidence: Float, note: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onTarget?(box, confidence, note)
+        }
+    }
+
+    private func track(on pixel: CVPixelBuffer) -> VNDetectedObjectObservation? {
+        guard let objectRequest else { return nil }
+        do {
+            try sequence.perform([objectRequest], on: pixel, orientation: .up)
+            guard let found = objectRequest.results?.first as? VNDetectedObjectObservation,
+                  found.confidence >= 0.28 else {
+                self.objectRequest = nil
+                return nil
+            }
+            objectRequest.inputObservation = found
+            return found
+        } catch {
+            self.objectRequest = nil
+            return nil
+        }
+    }
+
+    private func armTracker(_ rect: CGRect) {
+        let request = VNTrackObjectRequest(detectedObjectObservation:
+            VNDetectedObjectObservation(boundingBox: rect))
+        request.trackingLevel = .accurate
+        objectRequest = request
+    }
+
+    private func detectBall(on pixel: CVPixelBuffer) -> (CGRect, Float)? {
+        guard let request = loadBallModelIfNeeded() else { return nil }
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up, options: [:])
+                .perform([request])
+            let candidates: [(CGRect, Float)] = (request.results ?? [])
+                .compactMap { $0 as? VNRecognizedObjectObservation }
+                .compactMap { object in
+                    guard let label = object.labels.first(where: {
+                        $0.identifier.lowercased().replacingOccurrences(of: " ", with: "")
+                            .contains("sportsball")
+                    }), label.confidence >= 0.19 else { return nil }
+                    // Ignore impossible shapes and detections dominated by an entire player.
+                    let box = object.boundingBox
+                    guard box.width > 0.007, box.height > 0.007,
+                          box.width < 0.35, box.height < 0.45 else { return nil }
+                    return (box, label.confidence)
+                }
+            // Prefer continuation near previous ball instead of switching targets.
+            let previous = lastKnownBox
+            return candidates.max(by: { a, b in
+                func merit(_ candidate: (CGRect, Float)) -> Double {
+                    let distance = previous.map {
+                        hypot(Double(candidate.0.midX - $0.midX),
+                              Double(candidate.0.midY - $0.midY))
+                    } ?? 0
+                    return Double(candidate.1) - min(0.35, distance * 0.50)
+                }
+                return merit(a) < merit(b)
+            })
+        } catch {
+            detectorError = "Rilevamento pallone: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    private func process(_ sample: CMSampleBuffer, generation wanted: Int) {
+        guard let pixel = CMSampleBufferGetImageBuffer(sample) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        switch mode {
+        case .people:
+            let request = VNDetectHumanRectanglesRequest()
+            let handler = VNImageRequestHandler(cvPixelBuffer: pixel, orientation: .up, options: [:])
+            do { try handler.perform([request]) } catch { return }
+            let people = (request.results ?? []).filter { $0.confidence >= 0.45 }
+            let x: Double? = people.isEmpty ? nil :
+                people.map { Double($0.boundingBox.midX) }.reduce(0, +) / Double(people.count)
+            DispatchQueue.main.async { [weak self] in
+                self?.onPeople?(x, people.count)
+            }
+
+        case .selected:
+            if objectRequest == nil {
+                if let selection { armTracker(selection); self.selection = nil }
+                else { emitTarget(nil, confidence: 0, note: "Seleziona un'area nell'anteprima"); return }
+            }
+            if let found = track(on: pixel) {
+                lastReliableAt = now
+                lastKnownBox = found.boundingBox
+                emitTarget(found.boundingBox, confidence: found.confidence,
+                           note: "Oggetto selezionato · tracking")
+            } else {
+                emitTarget(nil, confidence: 0, note: "Oggetto perso · seleziona di nuovo")
+            }
+
+        case .ball:
+            if now - lastDetectAt > 0.55 || objectRequest == nil {
+                lastDetectAt = now
+                if let (rect, confidence) = detectBall(on: pixel) {
+                    armTracker(rect)
+                    lastKnownBox = rect
+                    lastReliableAt = now
+                    emitTarget(rect, confidence: confidence, note: "Pallone rilevato · AI")
+                    return
+                }
+            }
+            if let found = track(on: pixel) {
+                lastKnownBox = found.boundingBox
+                lastReliableAt = now
+                emitTarget(found.boundingBox, confidence: found.confidence,
+                           note: "Pallone · tracking Vision")
+            } else {
+                // Do NOT blindly move to a new unverified position.
+                emitTarget(nil, confidence: 0,
+                           note: detectorError ?? "Pallone non visibile · motori fermi")
+            }
+        }
+        _ = wanted
     }
 
     nonisolated func mixer(_ mixer: MediaMixer, didOutput sampleBuffer: CMSampleBuffer) {
         guard CMSampleBufferGetImageBuffer(sampleBuffer) != nil else { return }
         mutex.lock()
         let now = ProcessInfo.processInfo.systemUptime
-        let shouldAnalyze = enabled && !analyzing && now - lastSample >= 0.24
-        if shouldAnalyze {
+        // Faster optical tracking, less frequent people detection.
+        let interval: TimeInterval = mode == .people ? 0.24 : 0.11
+        let analyze = enabled && !analyzing && now - lastSample >= interval
+        if analyze {
             lastSample = now
             analyzing = true
         }
+        let serial = generation
         mutex.unlock()
-        guard shouldAnalyze else { return }
+        guard analyze else { return }
         visionQueue.async { [weak self] in
-            defer {
-                self?.mutex.lock()
-                self?.analyzing = false
-                self?.mutex.unlock()
-            }
-            let request = VNDetectHumanRectanglesRequest()
-            let handler = VNImageRequestHandler(cmSampleBuffer: sampleBuffer, options: [:])
-            do { try handler.perform([request]) } catch { return }
-            let people = (request.results ?? []).filter { $0.confidence >= 0.45 }
-            let center: Double? = people.isEmpty ? nil :
-                people.map { Double($0.boundingBox.midX) }.reduce(0, +) / Double(people.count)
-            DispatchQueue.main.async { [weak self] in
-                self?.onPeople?(center, people.count)
-            }
+            guard let self else { return }
+            self.mutex.lock()
+            let active = self.enabled && self.generation == serial
+            self.mutex.unlock()
+            if active { self.process(sampleBuffer, generation: serial) }
+            self.mutex.lock()
+            self.analyzing = false
+            self.mutex.unlock()
         }
     }
 
