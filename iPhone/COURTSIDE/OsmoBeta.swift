@@ -902,3 +902,111 @@ struct OsmoBetaPanel: View {
         .foregroundStyle(.white)
     }
 }
+
+
+private enum OsmoPreviewGeometry {
+    // MTHKView uses .resizeAspect and BAT TV locks Camera to landscape.
+    static func videoRect(in size: CGSize) -> CGRect {
+        let scale = min(size.width / 16.0, size.height / 9.0)
+        let width = scale * 16.0
+        let height = scale * 9.0
+        return CGRect(x: (size.width - width) / 2.0,
+                      y: (size.height - height) / 2.0,
+                      width: width, height: height)
+    }
+
+    static func viewRect(for visionBox: CGRect, in size: CGSize) -> CGRect {
+        let v = videoRect(in: size)
+        return CGRect(x: v.minX + visionBox.minX * v.width,
+                      y: v.minY + (1 - visionBox.maxY) * v.height,
+                      width: visionBox.width * v.width,
+                      height: visionBox.height * v.height)
+    }
+
+    static func visionRect(from a: CGPoint, to b: CGPoint, in size: CGSize) -> CGRect? {
+        let v = videoRect(in: size)
+        let x1 = max(v.minX, min(v.maxX, a.x))
+        let x2 = max(v.minX, min(v.maxX, b.x))
+        let y1 = max(v.minY, min(v.maxY, a.y))
+        let y2 = max(v.minY, min(v.maxY, b.y))
+        let left = min(x1, x2), right = max(x1, x2)
+        let top = min(y1, y2), bottom = max(y1, y2)
+        guard right - left > 22, bottom - top > 22 else { return nil }
+        return CGRect(x: (left - v.minX) / v.width,
+                      y: 1 - (bottom - v.minY) / v.height,
+                      width: (right - left) / v.width,
+                      height: (bottom - top) / v.height)
+    }
+}
+
+/// Camera-only outline. This view is never part of HaishinKit mixer or RTMP output.
+struct OsmoTargetOutline: View {
+    let box: CGRect?
+    var body: some View {
+        GeometryReader { geo in
+            if let box {
+                let rect = OsmoPreviewGeometry.viewRect(for: box, in: geo.size)
+                Rectangle()
+                    .stroke(Color.yellow, lineWidth: 3)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .shadow(color: .black, radius: 3)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Drag the bounding rectangle over the live preview, as in DJI Mimo.
+/// The selection is translated from view-top-left into Vision-bottom-left coordinates.
+struct OsmoSelectionOverlay: View {
+    let onSelect: (CGRect) -> Void
+    let onCancel: () -> Void
+    @State private var start: CGPoint?
+    @State private var end: CGPoint?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topTrailing) {
+                Color.black.opacity(0.25)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 8)
+                            .onChanged { value in
+                                if start == nil { start = value.startLocation }
+                                end = value.location
+                            }
+                            .onEnded { value in
+                                let a = start ?? value.startLocation
+                                start = nil
+                                end = nil
+                                if let rectangle = OsmoPreviewGeometry.visionRect(
+                                    from: a, to: value.location, in: geo.size) {
+                                    onSelect(rectangle)
+                                }
+                            }
+                    )
+                if let a = start, let b = end {
+                    let rect = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                      width: abs(a.x-b.x), height: abs(a.y-b.y))
+                    Rectangle()
+                        .stroke(Color.yellow, lineWidth: 3)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .allowsHitTesting(false)
+                }
+                VStack(alignment: .trailing, spacing: 10) {
+                    Button("Annulla selezione") { onCancel() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                    Text("Disegna un rettangolo attorno a un oggetto visibile")
+                        .font(.caption.bold())
+                        .padding(8)
+                        .background(.black.opacity(0.8), in: Capsule())
+                    Spacer()
+                }
+                .padding(16)
+            }
+        }
+    }
+}
