@@ -574,6 +574,7 @@ final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
     private var enabled = false
     private var analyzing = false
     private var generation = 0
+    private var samplingMode: OsmoTrackingMode = .people
     private var lastSample = 0.0
 
     // All mutable tracker/model state below is confined to visionQueue.
@@ -601,6 +602,7 @@ final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
     func setMode(_ next: OsmoTrackingMode) {
         mutex.lock()
         generation += 1
+        samplingMode = next
         mutex.unlock()
         visionQueue.async { [weak self] in
             guard let self else { return }
@@ -788,7 +790,7 @@ final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
         mutex.lock()
         let now = ProcessInfo.processInfo.systemUptime
         // Faster optical tracking, less frequent people detection.
-        let interval: TimeInterval = mode == .people ? 0.24 : 0.11
+        let interval: TimeInterval = samplingMode == .people ? 0.24 : 0.11
         let analyze = enabled && !analyzing && now - lastSample >= interval
         if analyze {
             lastSample = now
@@ -815,6 +817,8 @@ final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
 struct OsmoBetaPanel: View {
     @ObservedObject var controller: OsmoBetaController
     @Binding var expanded: Bool
+    @Binding var selecting: Bool
+    let cameraReady: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -853,9 +857,31 @@ struct OsmoBetaPanel: View {
                     Button("prova ▶") { controller.nudge(1) }
                         .disabled(!controller.connected || controller.automatic)
                 }.buttonStyle(.bordered)
-                Toggle("Segui gruppo giocatori", isOn: $controller.automatic)
-                    .disabled(!controller.connected)
+                Picker("Soggetto", selection: $controller.trackingMode) {
+                    ForEach(OsmoTrackingMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .font(.caption)
+                if controller.trackingMode == .selected {
+                    Button("Disegna rettangolo sull'anteprima") {
+                        controller.emergencyStop()
+                        selecting = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!controller.connected || !cameraReady)
+                }
+                if controller.trackingMode == .ball {
+                    Text("Modello YOLOv3 Tiny · classe sports ball · offline")
+                        .font(.caption2)
+                }
+                Toggle("Inseguimento attivo", isOn: $controller.automatic)
+                    .disabled(!controller.connected || !cameraReady ||
+                              (controller.trackingMode == .selected && controller.trackedBox == nil))
                     .font(.caption)
+                Text(controller.trackingNote).font(.caption2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Toggle("Inverti rotazione", isOn: $controller.invertPan)
                     .font(.caption)
                 HStack {
@@ -865,7 +891,7 @@ struct OsmoBetaPanel: View {
                 }
                 Text("Persone rilevate: \(controller.playersSeen)")
                     .font(.caption2)
-                Text("Solo test in palestra, NON durante una diretta ufficiale. Nessun pallone identificato. STOP sempre disponibile.")
+                Text("Beta di prova: il pallone può scomparire o essere confuso. STOP sempre disponibile. Non usare durante partite ufficiali.")
                     .font(.caption2)
                     .foregroundStyle(.yellow)
             }
