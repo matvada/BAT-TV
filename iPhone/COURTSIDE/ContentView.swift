@@ -46,6 +46,7 @@ struct ContentView: View {
     @StateObject private var osmo = OsmoBetaController()
     @State private var activeRole = ""
     @State private var osmoPanelOpen = false
+    @State private var osmoSelecting = false
     @State private var showFacebookProducer = false
     @State private var showSplash = true
     @State private var cameraOrientation: UIInterfaceOrientationMask = .landscapeRight
@@ -63,14 +64,26 @@ struct ContentView: View {
             }, onRoleChange: { role in
                 activeRole = role
                 if role != "camera" {
+                    osmoSelecting = false
                     osmo.emergencyStop()
                     camera.osmoVision.setEnabled(false)
                 }
             }).ignoresSafeArea()
             if activeRole == "camera" {
+                OsmoTargetOutline(box: osmo.trackedBox).ignoresSafeArea()
+                if osmoSelecting {
+                    OsmoSelectionOverlay(onSelect: { rect in
+                        osmoSelecting = false
+                        // Picker has already set selected-object mode before this gesture.
+                        camera.osmoVision.select(rect)
+                        if camera.cameraReady && osmo.connected { osmo.automatic = true }
+                    }, onCancel: { osmoSelecting = false })
+                    .ignoresSafeArea()
+                }
                 VStack {
                     HStack {
-                        OsmoBetaPanel(controller: osmo, expanded: $osmoPanelOpen)
+                        OsmoBetaPanel(controller: osmo, expanded: $osmoPanelOpen,
+                                      selecting: $osmoSelecting, cameraReady: camera.cameraReady)
                         Spacer(minLength: 0)
                     }
                     Spacer(minLength: 0)
@@ -98,13 +111,23 @@ struct ContentView: View {
         .statusBarHidden()
         .onAppear {
             camera.osmoVision.onPeople = { [controller = osmo] center, count in
-                controller.receivePeople(centerX: center, count: count)
+                if controller.trackingMode == .people {
+                    controller.receivePeople(centerX: center, count: count)
+                }
             }
+            camera.osmoVision.onTarget = { [controller = osmo] rect, confidence, note in
+                controller.receiveObject(box: rect, confidence: confidence, note: note)
+            }
+            camera.osmoVision.setMode(osmo.trackingMode)
             UIApplication.shared.isIdleTimerDisabled = true
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             Task { await camera.updateCameraOrientation() }
+        }
+        .onChange(of: osmo.trackingMode) { newMode in
+            osmoSelecting = false
+            camera.osmoVision.setMode(newMode)
         }
         .onChange(of: osmo.automatic) { enabled in
             camera.osmoVision.setEnabled(enabled && activeRole == "camera" && camera.cameraReady)
@@ -114,11 +137,14 @@ struct ContentView: View {
             if !ready { osmo.emergencyStop() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            osmoSelecting = false
             osmo.emergencyStop()
             camera.osmoVision.setEnabled(false)
         }
         .onDisappear {
+            osmoSelecting = false
             osmo.disconnect()
+            camera.osmoVision.onTarget = nil
             camera.osmoVision.onPeople = nil
             camera.osmoVision.setEnabled(false)
             UIApplication.shared.isIdleTimerDisabled = false
