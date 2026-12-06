@@ -27,7 +27,7 @@
 		<string>audio</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>BAT tv</string>
+	<string>BAT tv OM6 Beta</string>
 	<key>CFBundleName</key>
 	<string>BAT tv</string>
 	<key>CFBundleIdentifier</key>
@@ -37,10 +37,10 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>20261207</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>BAT tv collega Camera, Regia e Punteggi direttamente via Bluetooth, senza Wi-Fi o account.</string>
+	<string>BAT TV Beta usa Bluetooth per i controller della partita e per provare il controllo del gimbal DJI Osmo Mobile 6.</string>
 </dict>
 </plist>

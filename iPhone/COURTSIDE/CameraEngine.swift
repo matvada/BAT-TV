@@ -91,6 +91,7 @@ final class CameraEngine: ObservableObject {
 
     let bridge = MatchBridge()
     let preview = MTHKView(frame: .zero)
+    let osmoVision = OsmoBetaVisionTap() // Experimental. Never modifies broadcast graphics.
 
     private let mixer = MediaMixer(multiTrackAudioMixingEnabled: true)
     private var soundTask: Task<Void, Never>?
@@ -244,6 +245,7 @@ final class CameraEngine: ObservableObject {
             audioMix.tracks[1] = AudioMixerTrackSettings(volume: 0.25)
             await mixer.setAudioMixerSettings(audioMix)
             await mixer.addOutput(stream)
+        await mixer.addOutput(osmoVision)
             await stream.addOutput(preview)
             renderer.outputSize = dimensions
             lastOverlayKey = ""
@@ -269,6 +271,7 @@ final class CameraEngine: ObservableObject {
     }
 
     func stopCamera() async {
+        osmoVision.setEnabled(false)
         soundTask?.cancel()
         await endLive()
         clock?.cancel()

@@ -43,6 +43,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verifica provenienza e riproducibilita effetti sonori
         run: python3 scripts/generate_sound_effects.py --check
+      - name: Verifica viewport OM6 prima della compilazione
+        run: |
+          python3 tests/check-om6-viewport.py
+          xcrun swiftc iPhone/COURTSIDE/OsmoViewportLayout.swift tests/OM6ViewportRegression.swift -o "$RUNNER_TEMP/om6-viewport-check"
+          "$RUNNER_TEMP/om6-viewport-check"
+      - name: Integra modello locale Core ML sports ball
+        run: bash scripts/fetch-ball-model.sh
       - name: Compila iPhone senza firma
         run: |
           xcodebuild -project 'iPhone/BAT-tv.xcodeproj' \
@@ -50,6 +57,19 @@ jobs:
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/BATDerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Prepara IPA OM6 Beta (solo artifact, nessuna release)
+        if: github.head_ref == 'beta/om6-autofollow'
+        run: |
+          mkdir -p "$RUNNER_TEMP/om6-beta/Payload"
+          cp -R "$RUNNER_TEMP/BATDerivedData/Build/Products/Release-iphoneos/BAT tv.app" "$RUNNER_TEMP/om6-beta/Payload/"
+          ( cd "$RUNNER_TEMP/om6-beta" && zip -qry "$GITHUB_WORKSPACE/BAT-tv-OM6-Beta-unsigned.ipa" Payload )
+          unzip -t BAT-tv-OM6-Beta-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        if: github.head_ref == 'beta/om6-autofollow'
+        with:
+          name: BAT-tv-OM6-Beta-unsigned
+          path: BAT-tv-OM6-Beta-unsigned.ipa
+          if-no-files-found: error
       - name: Verifica grafica ufficiale e migrazione partita
         run: tests/render-ios.sh
       - uses: actions/upload-artifact@v4
