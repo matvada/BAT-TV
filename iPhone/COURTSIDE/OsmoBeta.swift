@@ -210,8 +210,24 @@ final class OsmoBetaController: NSObject, ObservableObject, CBCentralManagerDele
             Task { @MainActor in
                 guard let self, self.connectingId == expected, !self.connected else { return }
                 self.connectingId = nil
+                self.device = nil
                 self.central.cancelPeripheralConnection(peripheral)
-                self.status = "OM6 occupato o non raggiungibile. Chiudi DJI Mimo e riprova senza dimenticare il dispositivo."
+                if self.knownGimbalUUID == expected {
+                    // Drop only the app's stale BLE cache, not the iOS pairing.
+                    UserDefaults.standard.removeObject(forKey: "bat.om6.ble.lastPeripheral")
+                }
+                self.status = "Connessione salvata scaduta: cerco OM6 via radio senza eliminare l'abbinamento…"
+                self.central.scanForPeripherals(withServices: nil,
+                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+                self.scanTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.central.stopScan()
+                        if !self.connected {
+                            self.status = "OM6 non raggiungibile via BLE. Chiudi DJI Mimo e riaccendi OM6."
+                        }
+                    }
+                }
             }
         }
     }
