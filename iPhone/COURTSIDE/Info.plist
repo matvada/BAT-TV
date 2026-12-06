@@ -37,9 +37,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.0</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>20261206</string>
+	<string>20261207</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>BAT TV Beta usa Bluetooth per i controller della partita e per provare il controllo del gimbal DJI Osmo Mobile 6.</string>
 </dict>
