@@ -814,92 +814,131 @@ final class OsmoBetaVisionTap: MediaMixerOutput, @unchecked Sendable {
     nonisolated func mixer(_ mixer: MediaMixer, didOutput buffer: AVAudioPCMBuffer, when: AVAudioTime) {}
 }
 
+// UI safety invariant: the entire panel must fit inside the available safe-area
+// viewport. The header (Close and STOP) is outside the scrolling content.
 struct OsmoBetaPanel: View {
     @ObservedObject var controller: OsmoBetaController
     @Binding var expanded: Bool
     @Binding var selecting: Bool
     let cameraReady: Bool
+    let availableWidth: CGFloat
+    let availableHeight: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Button(expanded ? "OM6 β ×" : "OM6 β") { expanded.toggle() }
+        let panelWidth = max(0, min(336, availableWidth))
+        let panelHeight = max(0, min(440, availableHeight))
+        let headerHeight = min(50, panelHeight)
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("OM6 β").font(.headline).lineLimit(1)
+                Spacer(minLength: 4)
+                Button("STOP") { controller.emergencyStop() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .accessibilityIdentifier("om6-emergency-stop")
+                Button(expanded ? "Chiudi ×" : "Apri") {
+                    expanded.toggle()
+                }
                 .buttonStyle(.borderedProminent)
                 .tint(.purple)
+                .accessibilityIdentifier("om6-close-open")
+            }
+            .padding(.horizontal, 8)
+            .frame(height: headerHeight)
+            .accessibilityIdentifier("om6-fixed-header")
+
             if expanded {
-                Text("Tracking locale · sperimentale")
-                    .font(.caption.bold())
-                Text(controller.status).font(.caption2).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Cerca OM6") { controller.scan() }
-                    Button("Scollega") { controller.disconnect() }
-                }.buttonStyle(.bordered)
-                if !controller.candidates.isEmpty {
-                    ForEach(controller.candidates) { candidate in
-                        Button("Collega \(candidate.name)\(candidate.alreadyConnected ? " (già collegato)" : "")") {
-                            controller.connect(to: candidate.id)
+                Divider()
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("Tracking locale · sperimentale").font(.caption.bold())
+                        Text(controller.status).font(.caption2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 6) {
+                            Button("Cerca OM6") { controller.scan() }
+                            Button("Scollega") { controller.disconnect() }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(controller.connected)
+                        .buttonStyle(.bordered)
+                        if !controller.candidates.isEmpty {
+                            ForEach(controller.candidates) { candidate in
+                                Button {
+                                    controller.connect(to: candidate.id)
+                                } label: {
+                                    Text("Collega \(candidate.name)\(candidate.alreadyConnected ? " (già collegato)" : "")")
+                                        .lineLimit(3)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(controller.connected)
+                            }
+                        }
+                        Text("Dispositivi BLE visti: \(controller.bleSeenCount)")
+                            .font(.caption2)
+                        if !controller.diagnosticNames.isEmpty {
+                            Text("Nomi rilevati: " + controller.diagnosticNames.joined(separator: ", "))
+                                .font(.caption2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack(spacing: 8) {
+                            Button("◀ prova") { controller.nudge(-1) }
+                                .disabled(!controller.connected || controller.automatic)
+                            Button("prova ▶") { controller.nudge(1) }
+                                .disabled(!controller.connected || controller.automatic)
+                        }
+                        .buttonStyle(.bordered)
+
+                        Picker("Soggetto", selection: $controller.trackingMode) {
+                            ForEach(OsmoTrackingMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .font(.caption)
+                        if controller.trackingMode == .selected {
+                            Button("Disegna rettangolo sull'anteprima") {
+                                controller.emergencyStop()
+                                selecting = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!controller.connected || !cameraReady)
+                        }
+                        if controller.trackingMode == .ball {
+                            Text("YOLOv3 Tiny · sports ball · offline").font(.caption2)
+                        }
+                        Toggle("Inseguimento attivo", isOn: $controller.automatic)
+                            .disabled(!controller.connected || !cameraReady ||
+                                      (controller.trackingMode == .selected && controller.trackedBox == nil))
+                            .font(.caption)
+                        Text(controller.trackingNote).font(.caption2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Toggle("Inverti rotazione", isOn: $controller.invertPan)
+                            .font(.caption)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Velocità: \(controller.followGain, specifier: "%.2f")×")
+                                .font(.caption2)
+                            Slider(value: $controller.followGain, in: 0.75...2.0, step: 0.25)
+                        }
+                        Text("Persone rilevate: \(controller.playersSeen)").font(.caption2)
+                        Text("Beta di prova. Il pallone può scomparire o essere confuso. STOP è sempre disponibile. Non usare durante partite ufficiali.")
+                            .font(.caption2)
+                            .foregroundStyle(.yellow)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text("Dispositivi BLE visti: \(controller.bleSeenCount)")
-                    .font(.caption2)
-                if !controller.diagnosticNames.isEmpty {
-                    Text("Nomi rilevati: " + controller.diagnosticNames.joined(separator: ", "))
-                        .font(.caption2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Button("◀ prova") { controller.nudge(-1) }
-                        .disabled(!controller.connected || controller.automatic)
-                    Button("STOP") { controller.emergencyStop() }
-                        .tint(.red).buttonStyle(.borderedProminent)
-                    Button("prova ▶") { controller.nudge(1) }
-                        .disabled(!controller.connected || controller.automatic)
-                }.buttonStyle(.bordered)
-                Picker("Soggetto", selection: $controller.trackingMode) {
-                    ForEach(OsmoTrackingMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.menu)
-                .font(.caption)
-                if controller.trackingMode == .selected {
-                    Button("Disegna rettangolo sull'anteprima") {
-                        controller.emergencyStop()
-                        selecting = true
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!controller.connected || !cameraReady)
-                }
-                if controller.trackingMode == .ball {
-                    Text("Modello YOLOv3 Tiny · classe sports ball · offline")
-                        .font(.caption2)
-                }
-                Toggle("Inseguimento attivo", isOn: $controller.automatic)
-                    .disabled(!controller.connected || !cameraReady ||
-                              (controller.trackingMode == .selected && controller.trackedBox == nil))
-                    .font(.caption)
-                Text(controller.trackingNote).font(.caption2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Toggle("Inverti rotazione", isOn: $controller.invertPan)
-                    .font(.caption)
-                HStack {
-                    Text("Velocità: \(controller.followGain, specifier: "%.2f")×")
-                        .font(.caption2)
-                    Slider(value: $controller.followGain, in: 0.75...2.0, step: 0.25)
-                }
-                Text("Persone rilevate: \(controller.playersSeen)")
-                    .font(.caption2)
-                Text("Beta di prova: il pallone può scomparire o essere confuso. STOP sempre disponibile. Non usare durante partite ufficiali.")
-                    .font(.caption2)
-                    .foregroundStyle(.yellow)
+                .scrollIndicators(.visible)
+                .accessibilityIdentifier("om6-scroll-content")
             }
         }
-        .padding(9)
-        .frame(width: expanded ? 292 : nil, alignment: .leading)
-        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+        .frame(width: panelWidth,
+               height: expanded ? panelHeight : headerHeight,
+               alignment: .top)
+        .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .foregroundStyle(.white)
+        .accessibilityIdentifier("om6-bounded-panel")
     }
 }
 
