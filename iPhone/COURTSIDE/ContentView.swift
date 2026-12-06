@@ -80,15 +80,22 @@ struct ContentView: View {
                     }, onCancel: { osmoSelecting = false })
                     .ignoresSafeArea()
                 }
-                VStack {
-                    HStack {
+                // GeometryReader is constrained to the safe-area viewport.
+                // The OM6 header stays reachable regardless of BLE result count.
+                GeometryReader { viewport in
+                    VStack(alignment: .leading, spacing: 0) {
                         OsmoBetaPanel(controller: osmo, expanded: $osmoPanelOpen,
-                                      selecting: $osmoSelecting, cameraReady: camera.cameraReady)
+                                      selecting: $osmoSelecting,
+                                      cameraReady: camera.cameraReady,
+                                      availableWidth: max(0, viewport.size.width - 24),
+                                      availableHeight: max(0, viewport.size.height - 24))
                         Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    .padding(12)
+                    .frame(width: viewport.size.width, height: viewport.size.height,
+                           alignment: .topLeading)
                 }
-                .padding(12)
+                .accessibilityIdentifier("om6-safe-viewport")
             }
             if showSplash {
                 BATLaunchSplash()
