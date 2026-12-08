@@ -86,6 +86,14 @@ final class CameraEngine: ObservableObject {
     @Published var game: Game?
     @Published var matchCode = ""
     @Published private(set) var platform = "facebook"
+    @Published private(set) var youtubeAutoConfirmed = false
+
+    // Per-event confirmation, never persisted. RTMPS cannot query YouTube event settings.
+    func confirmYouTubeAuto(_ confirmed: Bool) {
+        guard platform == "youtube", !destinationLocked else { return }
+        youtubeAutoConfirmed = confirmed && !streamKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        bridge.setLiveDestination(platform, youtubeAutoConfirmed: youtubeAutoConfirmed)
+    }
     var platformName: String { platform == "youtube" ? "YouTube" : "Facebook" }
     var destinationLocked: Bool { publishing || connecting || reconnectTask != nil }
     @Published var serverURL = ""
@@ -127,6 +135,7 @@ final class CameraEngine: ObservableObject {
         streamKey = Secrets.load(platform)
         // The address itself is not a credential. Keep the Facebook key in Keychain.
         serverURL = UserDefaults.standard.string(forKey: platform + "RTMPSURL") ?? (platform == "youtube" ? "rtmps://a.rtmps.youtube.com/live2" : "")
+        bridge.setLiveDestination(platform, youtubeAutoConfirmed: false)
         game = bridge.game
         bridge.$game.sink { [weak self] game in self?.game = game }.store(in: &subscriptions)
         bridge.onLiveCommand = { [weak self] start in
@@ -137,7 +146,9 @@ final class CameraEngine: ObservableObject {
 
     func selectPlatform(_ value: String) {
         guard !destinationLocked, ["facebook", "youtube"].contains(value), value != platform else { return }
+        youtubeAutoConfirmed = false
         platform = value
+        bridge.setLiveDestination(platform, youtubeAutoConfirmed: false)
         UserDefaults.standard.set(value, forKey: "livePlatform")
         serverURL = UserDefaults.standard.string(forKey: value + "RTMPSURL") ?? (value == "youtube" ? "rtmps://a.rtmps.youtube.com/live2" : "")
         streamKey = Secrets.load(value)
@@ -294,6 +305,9 @@ final class CameraEngine: ObservableObject {
 
     func beginLive() async {
         guard cameraReady, !publishing, !connecting, reconnectTask == nil else { return }
+        guard platform != "youtube" || youtubeAutoConfirmed else {
+            message = "YouTube: conferma Avvio e Interruzione automatici per questo evento e salva la destinazione."; return
+        }
         let address = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = streamKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: address), url.scheme == "rtmps", url.host != nil else {
@@ -314,7 +328,7 @@ final class CameraEngine: ObservableObject {
             publishing = true
             await bitrateStrategy.setCeiling(quality == 480 ? 900_000 : quality == 720 ? 1_800_000 : 3_000_000)
             bridge.setCameraStatus(ready: cameraReady, publishing: true)
-            message = platform == "youtube" ? "Segnale inviato. Verifica YouTube Studio e avvia la diretta se richiesto." : "Segnale inviato. Completa i dettagli del post e premi Trasmetti in diretta su Facebook."
+            message = platform == "youtube" ? "Segnale YouTube inviato · avvio automatico richiesto; stato pubblico non verificato." : "Segnale inviato. Completa i dettagli del post e premi Trasmetti in diretta su Facebook."
         } catch RTMPStream.Error.requestFailed(let response) {
             guard generation == streamGeneration else { return }
             publishing = false
@@ -343,6 +357,7 @@ final class CameraEngine: ObservableObject {
     func endLive() async {
         soundTask?.cancel()
         let finishedMatch = publishing || reconnectTask != nil
+        let wasSending = destinationLocked
         streamGeneration += 1
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -354,7 +369,10 @@ final class CameraEngine: ObservableObject {
         publishing = false
         bridge.setCameraStatus(ready: cameraReady, publishing: false)
         if finishedMatch { bridge.finishMatch() }
-        message = "Invio video fermato"
+        if platform == "youtube", wasSending {
+            confirmYouTubeAuto(false)
+            message = "Invio YouTube fermato · chiusura automatica prevista entro circa un minuto; non verificata."
+        } else { message = "Invio video fermato" }
     }
 
     private func playSound(_ name: String) -> Bool {
@@ -510,6 +528,10 @@ final class CameraEngine: ObservableObject {
                     self.log.error("RTMP recovery attempt failed")
                     try? await self.connection.close()
                 }
+            }
+            if self.platform == "youtube" {
+                self.youtubeAutoConfirmed = false
+                self.bridge.setLiveDestination(self.platform, youtubeAutoConfirmed: false)
             }
             self.message = "Invio non recuperato: controlla rete e \(self.platformName), poi riprova. Punteggi conservati."
         }
