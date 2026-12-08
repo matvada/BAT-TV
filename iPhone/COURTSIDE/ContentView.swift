@@ -176,6 +176,9 @@ struct BATHybridView: UIViewRepresentable {
             }
             camera.bridge.$status.sink { [weak self] message in self?.emit(["type": "status", "message": message]) }.store(in: &subscriptions)
             camera.$message.sink { [weak self] message in if self?.role == "camera" { self?.emit(["type": "status", "message": message]) } }.store(in: &subscriptions)
+            camera.$youtubeAutoConfirmed.sink { [weak self] confirmed in
+                self?.emit(["type": "youtubeAuto", "confirmed": confirmed])
+            }.store(in: &subscriptions)
             camera.$serverURL.combineLatest(camera.$streamKey).sink { [weak self] url, key in
                 guard let self else { return }
                 self.emit(["type": "destination", "platform": self.camera.platform, "url": url, "key": key])
@@ -197,6 +200,8 @@ struct BATHybridView: UIViewRepresentable {
                     web?.scrollView.isScrollEnabled = selected != "camera"
                     emit(["type": "role", "role": selected, "pin": camera.bridge.pin])
                     emit(["type": "quality", "height": camera.quality])
+                    emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
+                    emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
                     if selected == "camera" { camera.bridge.start() }
                     else if !selected.isEmpty { camera.bridge.startController() }
                 }
@@ -221,17 +226,23 @@ struct BATHybridView: UIViewRepresentable {
             case "facebookProducer":
                 guard role == "camera", camera.platform == "facebook", !camera.destinationLocked else { return }
                 openFacebookProducer()
+            case "youtubeStudio":
+                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked else { return }
+                if let url = URL(string: "https://studio.youtube.com/") { UIApplication.shared.open(url) }
             case "platform":
                 guard role == "camera" else { return }
                 camera.selectPlatform(object["platform"] as? String ?? "")
                 emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
+                emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
                 if camera.destinationLocked { emit(["type": "status", "message": "Ferma prima la diretta"]) }
             case "destination":
                 guard role == "camera", !camera.destinationLocked, object["platform"] as? String == camera.platform else { return }
                 camera.serverURL = object["url"] as? String ?? ""
                 camera.streamKey = object["key"] as? String ?? ""
                 camera.configureDestination()
-                emit(["type": "status", "message": "Destinazione salvata nel Portachiavi di questo iPhone"])
+                if camera.platform == "youtube" { camera.confirmYouTubeAuto(object["youtubeAuto"] as? Bool == true) }
+                emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
+                emit(["type": "status", "message": camera.platform == "youtube" && !camera.youtubeAutoConfirmed ? "Destinazione salvata · conferma gli automatismi YouTube per avviare" : "Destinazione salvata nel Portachiavi di questo iPhone"])
             case "command":
                 if role == "camera" { camera.bridge.localCommand(object) }
                 else if camera.bridge.linked { camera.bridge.sendCommand(object) }
@@ -266,6 +277,7 @@ struct BATHybridView: UIViewRepresentable {
             decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
             emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
             emit(["type": "quality", "height": camera.quality])
         }
