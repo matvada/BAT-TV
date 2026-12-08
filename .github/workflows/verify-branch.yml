@@ -50,6 +50,16 @@ jobs:
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/BATDerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Pacchetto IPA beta non firmato
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/BATDerivedData/Build/Products/Release-iphoneos/"*.app "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qr BAT-tv-MultiLive-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAT-tv-MultiLive-unsigned
+          path: ${{ runner.temp }}/ipa/BAT-tv-MultiLive-unsigned.ipa
       - name: Verifica grafica ufficiale e migrazione partita
         run: tests/render-ios.sh
       - uses: actions/upload-artifact@v4
@@ -73,6 +83,10 @@ jobs:
       - name: Compila Android
         working-directory: Android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BAT-tv-MultiLive-APK
+          path: Android/app/build/outputs/apk/debug/*.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
