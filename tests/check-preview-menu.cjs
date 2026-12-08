@@ -14,7 +14,11 @@ const path=require('path');
   await page.touchscreen.tap(x,y);
   if(await page.evaluate(()=>document.body.classList.contains('cameraClean')))throw Error('Menu did not open');
   await page.evaluate(()=>{cameraTab('live');receive({type:'destination',platform:'youtube',url:'rtmps://a.rtmps.youtube.com/live2',key:'test-key'});window.Native={dispatch:s=>(window.sent||(window.sent=[])).push(JSON.parse(s))};});
-  const close=page.locator('.drawerHeader button');const cr=await close.boundingBox();if(!cr||cr.x<0||cr.y<0||cr.x+cr.width>width||cr.y+cr.height>height)throw Error('Close outside viewport');
+  const close=page.locator('.drawerHeader button');
+  // The drawer slides in over 200ms. Measure after the transition, not during it.
+  await page.waitForFunction(()=>{const d=document.getElementById('cameraControls');return !d.getAnimations().some(a=>a.playState==='running')});
+  const cr=await close.boundingBox();if(!cr||cr.x<0||cr.y<0||cr.x+cr.width>width||cr.y+cr.height>height)throw Error('Close outside viewport '+platform+' '+width+'x'+height+' '+JSON.stringify(cr));
+  if(!await close.evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}))throw Error('Close not reachable');
   await page.locator('#cameraLiveStart').click();
   if(await page.evaluate(()=>!!window.sent?.length))throw Error('YouTube start without confirmation');
   await page.locator('#youtubeAuto').check();await page.locator('#cameraLiveStart').click();
