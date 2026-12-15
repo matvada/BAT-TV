@@ -292,7 +292,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
  private void finishYouTubeEvent(String message,String eventLink){youtubeEventBusy=false;pendingYouTubeEvent=null;youtubeEventStatus(false,message,eventLink);}
  private void createYouTubeEvent(JSONObject object){
   try{YouTubeEventService.validate(object);}catch(Exception e){finishYouTubeEvent("Dati evento non validi","");return;}
-  youtubeEventBusy=true;pendingYouTubeEvent=object;youtubeEventLink="";youtubeEventStatus(true,"Autorizzazione Google e creazione evento…","");
+  youtubeAutoConfirmed=false;emitYouTubeAuto();youtubeEventBusy=true;pendingYouTubeEvent=object;youtubeEventLink="";youtubeEventStatus(true,"Autorizzazione Google e creazione evento…","");
   AuthorizationRequest request=AuthorizationRequest.builder().setRequestedScopes(Collections.singletonList(new Scope("https://www.googleapis.com/auth/youtube.force-ssl"))).build();
   Identity.getAuthorizationClient(this).authorize(request).addOnSuccessListener(result->{if(!youtubeEventBusy||isDestroyed())return;if(result.hasResolution()){try{startIntentSenderForResult(result.getPendingIntent().getIntentSender(),2041,null,0,0,0);}catch(Exception e){finishYouTubeEvent("Impossibile aprire l’autorizzazione Google","");}}else authorizedYouTube(result);}).addOnFailureListener(e->finishYouTubeEvent("Autorizzazione Google non riuscita: verifica account, Play Services e client OAuth Android",""));
  }
