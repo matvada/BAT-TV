@@ -264,6 +264,7 @@ struct BATHybridView: UIViewRepresentable {
             }
         }
         private func createYouTubeEvent(_ object: [String: Any]) {
+            camera.confirmYouTubeAuto(false)
             camera.youtubeEventBusy = true
             youtubeEventLink = ""
             emit(["type": "youtubeEvent", "busy": true, "message": "Autorizzazione Google e creazione evento…"])
@@ -471,7 +472,7 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
             }
             flow.presentationContextProvider = self
             session = flow
-            _ = flow.start()
+            if !flow.start() { continuation.resume(throwing: fail("Impossibile aprire l’autorizzazione Google.")) }
         }
         let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard query.first(where: {$0.name == "state"})?.value == state,
