@@ -87,6 +87,7 @@ final class CameraEngine: ObservableObject {
     @Published var matchCode = ""
     @Published private(set) var platform = "facebook"
     @Published private(set) var youtubeAutoConfirmed = false
+    var youtubeEventBusy = false
 
     // Per-event confirmation, never persisted. RTMPS cannot query YouTube event settings.
     func confirmYouTubeAuto(_ confirmed: Bool) {
@@ -304,6 +305,7 @@ final class CameraEngine: ObservableObject {
     }
 
     func beginLive() async {
+        guard !youtubeEventBusy else { message = "Attendi la creazione dell’evento YouTube"; return }
         guard cameraReady, !publishing, !connecting, reconnectTask == nil else { return }
         guard platform != "youtube" || youtubeAutoConfirmed else {
             message = "YouTube: conferma Avvio e Interruzione automatici per questo evento e salva la destinazione."; return
