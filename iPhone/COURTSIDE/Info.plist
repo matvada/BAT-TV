@@ -26,6 +26,10 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>BATYouTubeClientID</key>
+	<string>$(BAT_YOUTUBE_IOS_CLIENT_ID)</string>
+	<key>CFBundleURLTypes</key>
+	<array><dict><key>CFBundleURLSchemes</key><array><string>$(BAT_YOUTUBE_IOS_CALLBACK_SCHEME)</string></array></dict></array>
 	<key>CFBundleDisplayName</key>
 	<string>BAT tv MultiLive</string>
 	<key>CFBundleName</key>
