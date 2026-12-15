@@ -88,6 +88,10 @@ jobs:
       - name: Compila Android
         working-directory: Android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Impronta certificato APK per OAuth Android
+        run: |
+          APK="$(find Android/app/build/outputs/apk/debug -name "*.apk" -print -quit)"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
       - uses: actions/upload-artifact@v4
         with:
           name: BAT-tv-MultiLive-APK
