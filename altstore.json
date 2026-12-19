@@ -12,10 +12,10 @@
       "tintColor": "#512A7D",
       "versions": [
         {
-          "version": "1.0.53",
-          "date": "2026-11-01T07:37:14Z",
-          "downloadURL": "https://github.com/matvada/BAT-TV/releases/download/ios-build-53/BAT-tv-1.0.53-iPhone.ipa",
-          "size": 7160181,
+          "version": "1.0.54",
+          "date": "2026-12-19T09:55:51Z",
+          "downloadURL": "https://github.com/matvada/BAT-TV/releases/download/ios-build-54/BAT-tv-1.0.54-iPhone.ipa",
+          "size": 7196977,
           "minOSVersion": "17.0"
         }
       ]
