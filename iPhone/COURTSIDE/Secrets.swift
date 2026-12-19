@@ -3,7 +3,7 @@ import Security
 
 /// The Facebook stream key stays in the iPhone Keychain and is never sent to COURTSIDE.
 enum Secrets {
-    private static func service(_ platform: String) -> String { "it.courtside.camera.multilive." + platform }
+    private static func service(_ platform: String) -> String { "it.courtside.camera." + platform }
     private static let account = "rtmps-stream-key"
 
     static func load(_ platform: String = "facebook") -> String {
