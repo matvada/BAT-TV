@@ -3,6 +3,8 @@ import UIKit
 import WebKit
 import Combine
 import AVFoundation
+import AuthenticationServices
+import CryptoKit
 
 enum BATBrand {
     static let purple = UIColor(red: 81/255, green: 42/255, blue: 125/255, alpha: 1)
@@ -153,6 +155,8 @@ struct BATHybridView: UIViewRepresentable {
         let openFacebookProducer: () -> Void
         weak var web: WKWebView?
         private var subscriptions = Set<AnyCancellable>()
+        private let youtube = BATYouTubeEventService()
+        private var youtubeEventLink = ""
         private var role = ""
         private var reader: BoardReader?
         private var readerActive = false
@@ -176,8 +180,12 @@ struct BATHybridView: UIViewRepresentable {
             }
             camera.bridge.$status.sink { [weak self] message in self?.emit(["type": "status", "message": message]) }.store(in: &subscriptions)
             camera.$message.sink { [weak self] message in if self?.role == "camera" { self?.emit(["type": "status", "message": message]) } }.store(in: &subscriptions)
+            camera.$youtubeAutoConfirmed.sink { [weak self] confirmed in
+                self?.emit(["type": "youtubeAuto", "confirmed": confirmed])
+            }.store(in: &subscriptions)
             camera.$serverURL.combineLatest(camera.$streamKey).sink { [weak self] url, key in
-                self?.emit(["type": "destination", "url": url, "key": key])
+                guard let self else { return }
+                self.emit(["type": "destination", "platform": self.camera.platform, "url": url, "key": key])
             }.store(in: &subscriptions)
         }
         func emit(_ object: [String: Any]) {
@@ -188,6 +196,7 @@ struct BATHybridView: UIViewRepresentable {
             guard message.frameInfo.isMainFrame, let object = message.body as? [String: Any], let type = object["type"] as? String else { return }
             switch type {
             case "role":
+                guard !camera.youtubeEventBusy else { return }
                 guard !camera.publishing, !camera.connecting else { emit(["type": "status", "message": "Ferma prima l’invio video per cambiare ruolo"]); return }
                 let selected = object["role"] as? String ?? ""
                 guard ["", "camera", "regia", "scores"].contains(selected) else { return }
@@ -196,6 +205,8 @@ struct BATHybridView: UIViewRepresentable {
                     web?.scrollView.isScrollEnabled = selected != "camera"
                     emit(["type": "role", "role": selected, "pin": camera.bridge.pin])
                     emit(["type": "quality", "height": camera.quality])
+                    emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
+                    emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
                     if selected == "camera" { camera.bridge.start() }
                     else if !selected.isEmpty { camera.bridge.startController() }
                 }
@@ -218,18 +229,63 @@ struct BATHybridView: UIViewRepresentable {
                 guard role == "camera", let ratio = object["ratio"] as? Double else { return }
                 camera.zoom(by: ratio)
             case "facebookProducer":
-                guard role == "camera" else { return }
+                guard role == "camera", camera.platform == "facebook", !camera.destinationLocked else { return }
                 openFacebookProducer()
+            case "youtubeCreateEvent":
+                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy else { return }
+                createYouTubeEvent(object)
+            case "youtubeCopyLink":
+                guard role == "camera", !youtubeEventLink.isEmpty else { return }
+                UIPasteboard.general.string = youtubeEventLink
+                emit(["type": "status", "message": "Link YouTube copiato"])
+            case "youtubeStudio":
+                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked else { return }
+                if let url = URL(string: "https://studio.youtube.com/") { UIApplication.shared.open(url) }
+            case "platform":
+                guard !camera.youtubeEventBusy else { emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey]); return }
+                guard role == "camera" else { return }
+                camera.selectPlatform(object["platform"] as? String ?? "")
+                emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
+                emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
+                if camera.destinationLocked { emit(["type": "status", "message": "Ferma prima la diretta"]) }
             case "destination":
+                guard role == "camera", !camera.youtubeEventBusy, !camera.destinationLocked, object["platform"] as? String == camera.platform else { return }
                 camera.serverURL = object["url"] as? String ?? ""
                 camera.streamKey = object["key"] as? String ?? ""
                 camera.configureDestination()
-                emit(["type": "status", "message": "Destinazione salvata nel Portachiavi di questo iPhone"])
+                if camera.platform == "youtube" { camera.confirmYouTubeAuto(object["youtubeAuto"] as? Bool == true) }
+                emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
+                emit(["type": "status", "message": camera.platform == "youtube" && !camera.youtubeAutoConfirmed ? "Destinazione salvata · conferma gli automatismi YouTube per avviare" : "Destinazione salvata nel Portachiavi di questo iPhone"])
             case "command":
                 if role == "camera" { camera.bridge.localCommand(object) }
                 else if camera.bridge.linked { camera.bridge.sendCommand(object) }
                 else { emit(["type": "status", "message": "Collega e abbina prima la Camera"]) }
             default: break
+            }
+        }
+        private func createYouTubeEvent(_ object: [String: Any]) {
+            camera.confirmYouTubeAuto(false)
+            camera.youtubeEventBusy = true
+            youtubeEventLink = ""
+            emit(["type": "youtubeEvent", "busy": true, "message": "Autorizzazione Google e creazione evento…"])
+            Task { @MainActor in
+                defer { camera.youtubeEventBusy = false }
+                do {
+                    let result = try await youtube.create(object)
+                    youtubeEventLink = result.link
+                    guard role == "camera", camera.platform == "youtube", !camera.destinationLocked else {
+                        emit(["type": "youtubeEvent", "busy": false, "link": result.link, "message": "Evento creato; destinazione non applicata"]); return
+                    }
+                    camera.serverURL = result.server
+                    camera.streamKey = result.key
+                    camera.configureDestination()
+                    camera.confirmYouTubeAuto(true)
+                    emit(["type": "destination", "platform": "youtube", "url": result.server, "key": result.key])
+                    emit(["type": "youtubeAuto", "confirmed": true])
+                    emit(["type": "youtubeEvent", "busy": false, "link": result.link, "message": "Evento creato. Avvia la diretta quando sei pronto."])
+                } catch {
+                    emit(["type": "youtubeEvent", "busy": false, "message": error.localizedDescription])
+                }
             }
         }
         private func startReader() {
@@ -259,7 +315,8 @@ struct BATHybridView: UIViewRepresentable {
             decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            emit(["type": "destination", "url": camera.serverURL, "key": camera.streamKey])
+            emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
+            emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
             emit(["type": "quality", "height": camera.quality])
         }
         func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
@@ -381,4 +438,94 @@ private enum FacebookProducerSession {
 struct BATTVApp: App {
     @UIApplicationDelegateAdaptor(BATOrientation.self) private var orientation
     var body: some Scene { WindowGroup { ContentView() } }
+}
+
+@MainActor
+private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresentationContextProviding {
+    struct EventResult { let server: String; let key: String; let link: String }
+    struct Failure: LocalizedError { let message: String; var errorDescription: String? { message } }
+    private var session: ASWebAuthenticationSession?
+    private func fail(_ message: String) -> Failure { Failure(message: message) }
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? ASPresentationAnchor()
+    }
+    private func base64url(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    private func authorize() async throws -> String {
+        guard let client = Bundle.main.object(forInfoDictionaryKey: "BATYouTubeClientID") as? String,
+              client.hasSuffix(".apps.googleusercontent.com"), !client.isEmpty else {
+            throw fail("Client OAuth iOS non configurato. Usa la configurazione manuale oppure configura Google Cloud.")
+        }
+        let scheme = "com.googleusercontent.apps." + String(client.dropLast(".apps.googleusercontent.com".count))
+        let redirect = scheme + ":/oauthredirect"
+        let verifier = base64url(Data((0..<48).map { _ in UInt8.random(in: 0...255) }))
+        let challenge = base64url(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let state = UUID().uuidString
+        var auth = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
+        auth.queryItems = ["client_id":client,"redirect_uri":redirect,"response_type":"code","scope":"https://www.googleapis.com/auth/youtube.force-ssl","state":state,"code_challenge":challenge,"code_challenge_method":"S256","prompt":"select_account"].map { URLQueryItem(name:$0.key,value:$0.value) }
+        defer { session = nil }
+        let callback: URL = try await withCheckedThrowingContinuation { continuation in
+            let flow = ASWebAuthenticationSession(url: auth.url!, callbackURLScheme: scheme) { url, error in
+                if let url { continuation.resume(returning: url) }
+                else { continuation.resume(throwing: Failure(message: "Autorizzazione Google annullata o non riuscita.")) }
+            }
+            flow.presentationContextProvider = self
+            session = flow
+            if !flow.start() { continuation.resume(throwing: fail("Impossibile aprire l’autorizzazione Google.")) }
+        }
+        let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard query.first(where: {$0.name == "state"})?.value == state,
+              let code = query.first(where: {$0.name == "code"})?.value else { throw fail("Permesso Google non concesso o risposta OAuth non valida.") }
+        var request = URLRequest(url: URL(string:"https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"; request.timeoutInterval = 30
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField:"Content-Type")
+        let allowed = CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let fields = ["client_id":client,"redirect_uri":redirect,"code":code,"code_verifier":verifier,"grant_type":"authorization_code"]
+        request.httpBody = Data(fields.map { $0.key + "=" + ($0.value.addingPercentEncoding(withAllowedCharacters:allowed) ?? "") }.joined(separator:"&").utf8)
+        let (data,response) = try await URLSession.shared.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+              let token = json["access_token"] as? String, !token.isEmpty else { throw fail("Scambio OAuth Google non riuscito. Verifica il client iOS.") }
+        return token
+    }
+    private func api(_ path:String, _ params:[String:String], _ body:[String:Any]?, _ token:String, stage:String) async throws -> [String:Any] {
+        var url = URLComponents(string:"https://www.googleapis.com/youtube/v3/" + path)!
+        url.queryItems = params.map { URLQueryItem(name:$0.key,value:$0.value) }
+        var request = URLRequest(url:url.url!); request.httpMethod = "POST"; request.timeoutInterval = 30
+        request.setValue("Bearer " + token,forHTTPHeaderField:"Authorization")
+        if let body { request.setValue("application/json",forHTTPHeaderField:"Content-Type"); request.httpBody = try JSONSerialization.data(withJSONObject:body) }
+        let (data,response) = try await URLSession.shared.data(for:request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any] ?? [:]
+        guard (200..<300).contains(status) else {
+            let error = json["error"] as? [String:Any]
+            let reason = (error?["errors"] as? [[String:Any]])?.first?["reason"] as? String ?? "errore API"
+            throw fail(stage + ": HTTP " + String(status) + " (" + reason + ").")
+        }
+        return json
+    }
+    func create(_ object:[String:Any]) async throws -> EventResult {
+        let title = (object["title"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let description = object["description"] as? String ?? ""
+        let privacy = object["privacy"] as? String ?? ""
+        guard !title.isEmpty,title.count<=100,description.count<=5000,["public","private","unlisted"].contains(privacy),let kids=object["kids"] as? Bool else { throw fail("Dati evento non validi.") }
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
+        let input = object["scheduled"] as? String ?? ""
+        let date = input.isEmpty ? Date().addingTimeInterval(60) : iso.date(from:input)
+        guard let date,date > Date() else { throw fail("Scegli una data futura.") }
+        let token = try await authorize()
+        var eventID = ""
+        do {
+            let stream = try await api("liveStreams",["part":"snippet,cdn,contentDetails"],["snippet":["title":title],"cdn":["ingestionType":"rtmp","resolution":"variable","frameRate":"variable"],"contentDetails":["isReusable":false]],token,stage:"Creazione flusso")
+            guard let streamID=stream["id"] as? String,let cdn=stream["cdn"] as? [String:Any],let ingestion=cdn["ingestionInfo"] as? [String:Any],let server=ingestion["rtmpsIngestionAddress"] as? String,let key=ingestion["streamName"] as? String,!key.isEmpty,let address=URL(string:server),address.scheme=="rtmps",address.host?.hasSuffix(".youtube.com")==true else { throw fail("YouTube non ha restituito una destinazione RTMPS valida.") }
+            let broadcast = try await api("liveBroadcasts",["part":"snippet,status,contentDetails"],["snippet":["title":title,"description":description,"scheduledStartTime":iso.string(from:max(date,Date().addingTimeInterval(30)))],"status":["privacyStatus":privacy,"selfDeclaredMadeForKids":kids],"contentDetails":["enableAutoStart":true,"enableAutoStop":true]],token,stage:"Creazione evento")
+            guard let id=broadcast["id"] as? String,!id.isEmpty else { throw fail("Identificativo evento mancante.") }
+            eventID=id
+            _ = try await api("liveBroadcasts/bind",["part":"id,contentDetails","id":id,"streamId":streamID],nil,token,stage:"Associazione evento")
+            return EventResult(server:server,key:key,link:"https://www.youtube.com/watch?v="+id)
+        } catch {
+            throw fail(((error as? Failure)?.message ?? "Connessione API interrotta.") + (eventID.isEmpty ? "" : " Evento: "+eventID) + " Controlla YouTube Studio prima di riprovare.")
+        }
+    }
 }

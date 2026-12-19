@@ -49,6 +49,14 @@ final class MatchBridge: NSObject, ObservableObject, CBPeripheralManagerDelegate
     private var wantsAdvertising = false
     private var cameraReady = false
     private var publishing = false
+    private var livePlatform = "facebook"
+    private var youtubeAutoConfirmed = false
+
+    func setLiveDestination(_ platform: String, youtubeAutoConfirmed: Bool) {
+        livePlatform = platform
+        self.youtubeAutoConfirmed = youtubeAutoConfirmed
+        sendState()
+    }
     private var failures = 0
     private var lockedUntil = Date.distantPast
 
@@ -245,7 +253,7 @@ final class MatchBridge: NSObject, ObservableObject, CBPeripheralManagerDelegate
     private func sendState() {
         guard let encoded = try? JSONEncoder().encode(game),
               let state = try? JSONSerialization.jsonObject(with: encoded) else { return }
-        let snapshot: [String: Any] = ["type": "state", "state": state, "revision": revision, "serverNow": now(), "cameraReady": cameraReady, "publishing": publishing]
+        let snapshot: [String: Any] = ["type": "state", "state": state, "revision": revision, "serverNow": now(), "cameraReady": cameraReady, "publishing": publishing, "livePlatform": livePlatform, "youtubeAutoConfirmed": youtubeAutoConfirmed]
         onEvent?(snapshot)
         for peer in peers.values where peer.authenticated && peer.packets.isEmpty { enqueue(snapshot, peer: peer) }
         flush()

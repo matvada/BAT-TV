@@ -14,6 +14,10 @@ import com.pedro.library.view.OpenGlView;
 import com.pedro.encoder.input.gl.render.filters.object.ImageObjectFilterRender;
 import com.pedro.encoder.input.video.CameraHelper;
 import org.json.*;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.auth.api.identity.AuthorizationRequest;
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.common.api.Scope;
 import java.util.*;
 
 public final class MainActivity extends Activity implements BleLink.Events,ConnectChecker {
@@ -25,13 +29,24 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
  private boolean readerRequested=false;
  private String boardSource="";
  private BoardReader reader;private long boardOffset=0,boardStateAt=0,boardSentAt=0;
- private BleLink link;private GameStore game;private String role="",pin="",serverUrl="",streamKey="";
+ private BleLink link;private GameStore game;private String role="",pin="",serverUrl="",streamKey="",platform="facebook";
+ private final HashMap<String,String> sessionKeys=new HashMap<>();
+ private boolean youtubeAutoConfirmed=false;
+ private boolean youtubeEventBusy=false;
+ private JSONObject pendingYouTubeEvent;
+ private String youtubeEventLink="";
+ private JSONObject liveEnvelope() throws JSONException{return game.envelope(ready,live).put("livePlatform",platform).put("youtubeAutoConfirmed",youtubeAutoConfirmed);}
+ private void emitYouTubeAuto(){try{emit(new JSONObject().put("type","youtubeAuto").put("confirmed",youtubeAutoConfirmed));}catch(JSONException ignored){}}
+ private String platformName(){return platform.equals("youtube")?"YouTube":"Facebook";}
+ private boolean destinationLocked(){return live||wantsLive||(camera!=null&&camera.isStreaming());}
+ private void loadDestination(){serverUrl=getPreferences(0).getString("server."+platform,platform.equals("youtube")?"rtmps://a.rtmps.youtube.com/live2":getPreferences(0).getString("server",""));streamKey=sessionKeys.getOrDefault(platform,"");}
+ private void emitDestination() throws JSONException{emit(new JSONObject().put("type","destination").put("platform",platform).put("url",serverUrl).put("key",streamKey));}
  private boolean authenticated=false,ready=false,live=false;private int failedPins=0;private long lockUntil=0;
  private final Handler main=new Handler(Looper.getMainLooper());private final HashMap<String,Runnable> pending=new HashMap<>();
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
   game=new GameStore();String saved=getPreferences(0).getString("game",null);if(getPreferences(0).getBoolean("matchInProgress",false)&&saved!=null)try{game.state=new JSONObject(saved);game.state.put("clock",game.remaining()).put("running",false).put("live",false).put("overlay","").put("overlayUntil",0);}catch(JSONException ignored){}
   try{game.state.remove("board");}catch(Exception ignored){}
-  serverUrl=getPreferences(0).getString("server","");
+  platform=getPreferences(0).getString("livePlatform","facebook").equals("youtube")?"youtube":"facebook";loadDestination();
   videoHeight=getPreferences(0).getInt("videoHeight",1080);if(videoHeight!=480&&videoHeight!=720&&videoHeight!=1080)videoHeight=1080;
   FrameLayout frame=new FrameLayout(this);preview=new OpenGlView(this);preview.setAspectRatioMode(com.pedro.encoder.utils.gl.AspectRatioMode.Adjust);frame.addView(preview,new FrameLayout.LayoutParams(-1,-1));
   web=new WebView(this);web.setBackgroundColor(Color.TRANSPARENT);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setAllowFileAccess(true);web.getSettings().setAllowFileAccessFromFileURLs(false);web.getSettings().setAllowUniversalAccessFromFileURLs(false);
@@ -72,7 +87,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   main.postDelayed(()->root.removeView(splash),2000);
  }
  private final Runnable ticker=new Runnable(){public void run(){
-  try{if(role.equals("camera")){BoardState.expire(game.state,System.currentTimeMillis());if(game.state.optBoolean("running")&&game.remaining()==0)game.state.put("clock",0).put("running",false);JSONObject s=game.envelope(ready,live);emit(s);if(authenticated&&link.idle())link.send(s);if(ready)drawOverlay();}}
+  try{if(role.equals("camera")){BoardState.expire(game.state,System.currentTimeMillis());if(game.state.optBoolean("running")&&game.remaining()==0)game.state.put("clock",0).put("running",false);JSONObject s=liveEnvelope();emit(s);if(authenticated&&link.idle())link.send(s);if(ready)drawOverlay();}}
   catch(Exception e){status("Grafica: "+e.getMessage());}main.postDelayed(this,500);
  }};
  private void emit(JSONObject o){web.evaluateJavascript("window.receive("+o.toString()+")",null);}
@@ -86,7 +101,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
    if(type.equals("pair")){
     if(System.currentTimeMillis()<lockUntil){link.send(new JSONObject().put("type","error").put("message","Attendi 30 secondi"));return;}
     if(!o.optString("pin").equals(pin)){if(++failedPins>=5){lockUntil=System.currentTimeMillis()+30000;failedPins=0;}link.send(new JSONObject().put("type","error").put("message","Codice errato"));return;}
-    link.authorizeSender();authenticated=true;failedPins=0;status("Controller collegato via Bluetooth");link.send(game.envelope(ready,live));return;
+    link.authorizeSender();authenticated=true;failedPins=0;status("Controller collegato via Bluetooth");link.send(liveEnvelope());return;
    }
    if(!link.senderAuthorized()){link.send(new JSONObject().put("type","error").put("message","Inserisci il codice della Camera"));return;}
    if(type.equals("command"))apply(o,true);
@@ -105,7 +120,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   if(!accepted){if(remote)link.send(new JSONObject().put("type","error").put("message","Comando non valido"));return;}
   if(!a.equals("boardReading"))getPreferences(0).edit().putString("game",game.state.toString()).apply();
   if(remote&&!a.equals("boardReading"))link.send(new JSONObject().put("type","ack").put("id",o.optString("id")));
-  JSONObject state=game.envelope(ready,live);emit(state);if(authenticated&&link.idle())link.send(state);
+  JSONObject state=liveEnvelope();emit(state);if(authenticated&&link.idle())link.send(state);
  }
  private boolean permissions(boolean cameraMode){ArrayList<String> p=new ArrayList<>();
   if(Build.VERSION.SDK_INT>=31){p.add(Manifest.permission.BLUETOOTH_SCAN);p.add(Manifest.permission.BLUETOOTH_CONNECT);p.add(Manifest.permission.BLUETOOTH_ADVERTISE);}else p.add(Manifest.permission.ACCESS_FINE_LOCATION);
@@ -114,13 +129,13 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   if(!missing.isEmpty()){requestPermissions(missing.toArray(new String[0]),8);return false;}return true;
  }
  @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==81){if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)startReader();else status("Consenti la fotocamera per leggere il tabellone");return;}boolean all=true;for(int n:g)if(n!=PackageManager.PERMISSION_GRANTED)all=false;if(all)activateRole();else status("Consenti i permessi per usare Bluetooth e Camera");}
- private void setRole(String selected){if(live||wantsLive){status("Ferma prima la diretta per cambiare ruolo");return;}if(!Arrays.asList("camera","regia","scores","").contains(selected))return;
+ private void setRole(String selected){if(youtubeEventBusy){status("Attendi la creazione dell’evento YouTube");return;}if(live||wantsLive){status("Ferma prima la diretta per cambiare ruolo");return;}if(!Arrays.asList("camera","regia","scores","").contains(selected))return;
   stopReader();stopCamera();link.close();authenticated=false;for(Runnable timeout:pending.values())main.removeCallbacks(timeout);pending.clear();role=selected;setRequestedOrientation(role.equals("scores")?android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR:android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);pin=String.format(Locale.US,"%06d",new java.security.SecureRandom().nextInt(1000000));
   if(role.equals("camera")){try{game.state.remove("board");boardSource="";game.state.put("overlay","").put("overlayUntil",0);getPreferences(0).edit().putString("game",game.state.toString()).apply();}catch(JSONException ignored){}}
   try{emit(new JSONObject().put("type","role").put("role",role).put("pin",pin));}catch(JSONException ignored){}
   if(!role.isEmpty()&&permissions(role.equals("camera")))activateRole();
  }
- private void activateRole(){if(role.equals("camera")){link.host();try{emit(game.envelope(ready,live));emit(new JSONObject().put("type","quality").put("height",videoHeight));}catch(JSONException ignored){}}else link.scan();}
+ private void activateRole(){if(role.equals("camera")){link.host();try{emitDestination();emitYouTubeAuto();emit(liveEnvelope());emit(new JSONObject().put("type","quality").put("height",videoHeight));}catch(JSONException ignored){}}else link.scan();}
  private void setQuality(int height){
   if(height!=480&&height!=720&&height!=1080)return;
   if(live||wantsLive||(camera!=null&&camera.isStreaming())){status("Ferma l’invio prima di cambiare risoluzione");return;}
@@ -152,10 +167,11 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
    camera.startPreview(CameraHelper.Facing.BACK,width,videoHeight,0);camera.getGlInterface().setFilter(filter);ready=true;drawOverlay();status("Camera "+videoHeight+"p pronta · tocca per il fuoco, pizzica per lo zoom");
   }catch(Exception e){stopCamera();status("Camera: "+e.getMessage());}}
  private void stopCamera(){endLive();if(soundboard!=null)soundboard.stop();if(camera!=null){camera.stopPreview();camera=null;}ready=false;filter=null;soundboard=null;}
- private void beginLive(){if(!role.equals("camera")||!ready||camera==null){status("Attiva prima la Camera");return;}if(live||camera.isStreaming())return;
-  if(!serverUrl.startsWith("rtmps://")||streamKey.trim().isEmpty()){status("Imposta indirizzo RTMPS e chiave Facebook sulla Camera");return;}
-  wantsLive=true;retryAttempts=0;camera.getStreamClient().setReTries(5);camera.startStream(serverUrl.replaceAll("/+$","")+"/"+streamKey.trim());status("Collegamento a Facebook…");}
- private void endLive(){wantsLive=false;boolean finished=live;if(soundboard!=null)soundboard.stop();if(camera!=null&&camera.isStreaming())camera.stopStream();live=false;if(finished){game=new GameStore();getPreferences(0).edit().putBoolean("matchInProgress",false).remove("game").apply();try{emit(game.envelope(ready,false));}catch(JSONException ignored){}}}
+ private void beginLive(){if(youtubeEventBusy){status("Attendi la creazione dell’evento YouTube");return;}if(!role.equals("camera")||!ready||camera==null){status("Attiva prima la Camera");return;}if(destinationLocked())return;
+  if(platform.equals("youtube")&&!youtubeAutoConfirmed){status("YouTube: conferma Avvio e Interruzione automatici per questo evento e salva la destinazione.");return;}
+  if(!serverUrl.startsWith("rtmps://")||streamKey.trim().isEmpty()){status("Imposta indirizzo RTMPS e chiave "+platformName()+" sulla Camera");return;}
+  wantsLive=true;retryAttempts=0;camera.getStreamClient().setReTries(5);camera.startStream(serverUrl.replaceAll("/+$","")+"/"+streamKey.trim());status("Collegamento a "+platformName()+"…");}
+ private void endLive(){boolean wasSending=destinationLocked();wantsLive=false;boolean finished=live;if(soundboard!=null)soundboard.stop();if(camera!=null&&camera.isStreaming())camera.stopStream();live=false;if(platform.equals("youtube")&&wasSending){youtubeAutoConfirmed=false;emitYouTubeAuto();status("Invio YouTube fermato · chiusura automatica prevista entro circa un minuto; non verificata.");}if(finished){game=new GameStore();getPreferences(0).edit().putBoolean("matchInProgress",false).remove("game").apply();try{emit(liveEnvelope());}catch(JSONException ignored){}}}
  private void abortLive(){wantsLive=false;if(camera!=null&&camera.isStreaming())camera.stopStream();live=false;}
  private void drawOverlay()throws JSONException{
   JSONObject visibleState=new JSONObject(game.state.toString());visibleState.remove("board");
@@ -227,16 +243,21 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
     case "cameraQuality":if(role.equals("camera"))setQuality(o.optInt("height"));break;
     case "cameraFocus":if(role.equals("camera"))focusCamera(o.optDouble("x"),o.optDouble("y"));break;
     case "cameraZoom":if(role.equals("camera"))zoomCamera(o.optDouble("ratio",1));break;
-    case "destination":serverUrl=o.optString("url").trim();streamKey=o.optString("key").trim();getPreferences(0).edit().putString("server",serverUrl).apply();status("Destinazione salvata · chiave solo in memoria fino alla chiusura");break;
+    case "platform":if(!role.equals("camera"))break;if(youtubeEventBusy){emitDestination();break;}if(!destinationLocked()&&Arrays.asList("facebook","youtube").contains(o.optString("platform"))){if(!platform.equals(o.optString("platform")))youtubeAutoConfirmed=false;platform=o.optString("platform");getPreferences(0).edit().putString("livePlatform",platform).apply();loadDestination();}else status("Ferma prima la diretta");emitDestination();emitYouTubeAuto();break;
+    case "youtubeCreateEvent":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy)createYouTubeEvent(o);break;
+    case "youtubeCopyLink":if(role.equals("camera")&&!youtubeEventLink.isEmpty()){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Link YouTube",youtubeEventLink));status("Link YouTube copiato");}break;
+    case "youtubeStudio":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked())startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://studio.youtube.com/")));break;
+    case "facebookProducer":if(role.equals("camera")&&platform.equals("facebook")&&!destinationLocked())startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.facebook.com/live/producer")));break;
+    case "destination":if(!role.equals("camera")||youtubeEventBusy||destinationLocked()||!platform.equals(o.optString("platform")))break;serverUrl=o.optString("url").trim();streamKey=o.optString("key").trim();sessionKeys.put(platform,streamKey);getPreferences(0).edit().putString("server."+platform,serverUrl).apply();if(platform.equals("youtube"))youtubeAutoConfirmed=o.optBoolean("youtubeAuto")&&!streamKey.isEmpty();emitYouTubeAuto();status(platform.equals("youtube")&&!youtubeAutoConfirmed?"Destinazione salvata · conferma gli automatismi YouTube per avviare":"Destinazione salvata · chiave solo in memoria fino alla chiusura");break;
     case "command":if(role.equals("camera"))apply(o,false);else if(authenticated){String id=o.optString("id");Runnable timeout=()->{pending.remove(id);status("Comando non confermato · controlla la Camera prima di ripeterlo");};pending.put(id,timeout);main.postDelayed(timeout,5000);link.send(o);}else status("Collega e abbina prima la Camera");break;
    }
   }catch(Exception e){status("Operazione: "+e.getMessage());}});}
  }
  @Override public void onConnectionStarted(String url){main.post(()->status("Connessione video in corso…"));}
- @Override public void onConnectionSuccess(){main.post(()->{live=true;getPreferences(0).edit().putBoolean("matchInProgress",true).putString("game",game.state.toString()).apply();status("Invio video attivo · controlla Facebook Live Producer");});}
- @Override public void onConnectionFailed(String reason){main.post(()->{live=false;if(wantsLive&&camera!=null&&retryAttempts<5&&camera.getStreamClient().reTry(2000L<<retryAttempts,reason)){retryAttempts++;status("Riconnessione "+retryAttempts+"/5 · punteggi conservati");}else{abortLive();status("Invio interrotto: controlla rete e Facebook. Punteggi conservati.");}});}
- @Override public void onDisconnect(){main.post(()->{live=false;status("Invio video fermato");});}
- @Override public void onAuthError(){main.post(()->{abortLive();status("Chiave Facebook non accettata");});}
+ @Override public void onConnectionSuccess(){main.post(()->{if(!wantsLive)return;live=true;getPreferences(0).edit().putBoolean("matchInProgress",true).putString("game",game.state.toString()).apply();status(platform.equals("youtube")?"Segnale YouTube inviato · avvio automatico richiesto; stato pubblico non verificato.":"Invio video attivo · controlla Facebook Live Producer");});}
+ @Override public void onConnectionFailed(String reason){main.post(()->{live=false;if(wantsLive&&camera!=null&&retryAttempts<5&&camera.getStreamClient().reTry(2000L<<retryAttempts,reason)){retryAttempts++;status("Riconnessione "+retryAttempts+"/5 · punteggi conservati");}else{abortLive();if(platform.equals("youtube")){youtubeAutoConfirmed=false;emitYouTubeAuto();}status("Invio interrotto: controlla rete e "+platformName()+". Punteggi conservati.");}});}
+ @Override public void onDisconnect(){main.post(()->{live=false;if(!platform.equals("youtube")||wantsLive)status("Invio video fermato");});}
+ @Override public void onAuthError(){main.post(()->{abortLive();status("Chiave "+platformName()+" non accettata");});}
  @Override public void onAuthSuccess(){}
  @Override public void onNewBitrate(long bitrate){main.post(()->{
   if(!wantsLive||camera==null||!live)return;
@@ -247,7 +268,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   if(next!=currentBitrate){currentBitrate=next;camera.setVideoBitrateOnFly(next);}
   android.util.Log.i("BATStream","sentKbps="+bitrate/1000+" targetKbps="+currentBitrate/1000+" queued="+camera.getStreamClient().getItemsInCache()+" videoDropped="+camera.getStreamClient().getDroppedVideoFrames()+" audioDropped="+camera.getStreamClient().getDroppedAudioFrames());
  });}
- @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==2014&&logoUpload!=null){logoUpload.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));logoUpload=null;}}
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==2041){if(result!=RESULT_OK||data==null){finishYouTubeEvent("Autorizzazione Google annullata","");return;}try{authorizedYouTube(Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data));}catch(Exception ex){finishYouTubeEvent("Autorizzazione Google non riuscita: verifica OAuth","");}return;}if(request==2014&&logoUpload!=null){logoUpload.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));logoUpload=null;}}
  @Override public void onBackPressed(){if(live){new AlertDialog.Builder(this).setMessage("Ferma l’invio video prima di cambiare ruolo.").setPositiveButton("OK",null).show();}else setRole("");}
  private void startReader(){
   if(!role.equals("scores"))return;
@@ -267,5 +288,18 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
  private void stopReader(){readerRequested=false;if(reader!=null)reader.stop();try{emit(new JSONObject().put("type","readerStopped"));}catch(JSONException ignored){}}
  @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);if(role.equals("scores")&&readerRequested){stopReader();try{emit(new JSONObject().put("type","readerRotated"));}catch(JSONException ignored){}startReader();}}
  @Override protected void onPause(){super.onPause();stopReader();}
+ private void youtubeEventStatus(boolean busy,String message,String eventLink){try{emit(new JSONObject().put("type","youtubeEvent").put("busy",busy).put("message",message).put("link",eventLink));}catch(JSONException ignored){}}
+ private void finishYouTubeEvent(String message,String eventLink){youtubeEventBusy=false;pendingYouTubeEvent=null;youtubeEventStatus(false,message,eventLink);}
+ private void createYouTubeEvent(JSONObject object){
+  try{YouTubeEventService.validate(object);}catch(Exception e){finishYouTubeEvent("Dati evento non validi","");return;}
+  youtubeAutoConfirmed=false;emitYouTubeAuto();youtubeEventBusy=true;pendingYouTubeEvent=object;youtubeEventLink="";youtubeEventStatus(true,"Autorizzazione Google e creazione evento…","");
+  AuthorizationRequest request=AuthorizationRequest.builder().setRequestedScopes(Collections.singletonList(new Scope("https://www.googleapis.com/auth/youtube.force-ssl"))).build();
+  Identity.getAuthorizationClient(this).authorize(request).addOnSuccessListener(result->{if(!youtubeEventBusy||isDestroyed())return;if(result.hasResolution()){try{startIntentSenderForResult(result.getPendingIntent().getIntentSender(),2041,null,0,0,0);}catch(Exception e){finishYouTubeEvent("Impossibile aprire l’autorizzazione Google","");}}else authorizedYouTube(result);}).addOnFailureListener(e->finishYouTubeEvent("Autorizzazione Google non riuscita: verifica account, Play Services e client OAuth Android",""));
+ }
+ private void authorizedYouTube(AuthorizationResult authorization){
+  final String token=authorization.getAccessToken();final JSONObject event=pendingYouTubeEvent;
+  if(!youtubeEventBusy||event==null||token==null||token.isEmpty()){finishYouTubeEvent("Permesso YouTube non concesso","");return;}
+  new Thread(()->{try{YouTubeEventService.Result result=YouTubeEventService.create(event,token);main.post(()->{if(isDestroyed())return;youtubeEventLink=result.link;if(!role.equals("camera")||!platform.equals("youtube")||destinationLocked()){finishYouTubeEvent("Evento creato; destinazione non applicata",result.link);return;}serverUrl=result.server;streamKey=result.key;sessionKeys.put(platform,streamKey);getPreferences(0).edit().putString("server."+platform,serverUrl).apply();youtubeAutoConfirmed=true;try{emitDestination();emitYouTubeAuto();emit(liveEnvelope());link.send(liveEnvelope());}catch(JSONException ignored){}finishYouTubeEvent("Evento creato. Avvia la diretta quando sei pronto.",result.link);});}catch(Exception e){main.post(()->{if(!isDestroyed())finishYouTubeEvent(e.getMessage(),"");});}},"bat-youtube-event").start();
+ }
  @Override protected void onDestroy(){if(reader!=null)reader.close();main.removeCallbacksAndMessages(null);stopCamera();link.close();web.destroy();super.onDestroy();}
 }

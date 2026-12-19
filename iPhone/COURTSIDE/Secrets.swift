@@ -3,13 +3,13 @@ import Security
 
 /// The Facebook stream key stays in the iPhone Keychain and is never sent to COURTSIDE.
 enum Secrets {
-    private static let service = "it.courtside.camera.facebook"
+    private static func service(_ platform: String) -> String { "it.courtside.camera.multilive." + platform }
     private static let account = "rtmps-stream-key"
 
-    static func load() -> String {
+    static func load(_ platform: String = "facebook") -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: service(platform),
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
@@ -21,10 +21,10 @@ enum Secrets {
         return key
     }
 
-    static func save(_ key: String) {
+    static func save(_ key: String, platform: String = "facebook") {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: service(platform),
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)

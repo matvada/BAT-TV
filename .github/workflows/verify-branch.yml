@@ -6,6 +6,7 @@ on:
     paths:
       - 'iPhone/**'
       - 'Android/**'
+      - 'tests/**'
       - '.github/workflows/verify-branch.yml'
 
 permissions:
@@ -16,10 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Prepara browser per i test della regia
         run: |
           npm install --prefix "$RUNNER_TEMP/bat-ui" playwright@1.62.1
@@ -31,7 +32,7 @@ jobs:
           node tests/check-regia-tablet.cjs
           node tests/check-preview-menu.cjs
           node tests/check-board-controls.cjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: BAT-regia-tablet-check
@@ -40,19 +41,34 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Verifica provenienza e riproducibilita effetti sonori
         run: python3 scripts/generate_sound_effects.py --check
       - name: Compila iPhone senza firma
+        env:
+          BAT_YOUTUBE_IOS_CLIENT_ID: ${{ vars.BAT_YOUTUBE_IOS_CLIENT_ID }}
         run: |
+          scheme="com.battv.multilive.oauth-unconfigured"
+          if [[ "$BAT_YOUTUBE_IOS_CLIENT_ID" == *.apps.googleusercontent.com ]]; then scheme="com.googleusercontent.apps.${BAT_YOUTUBE_IOS_CLIENT_ID%.apps.googleusercontent.com}"; fi
           xcodebuild -project 'iPhone/BAT-tv.xcodeproj' \
             -scheme 'BAT tv' -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/BATDerivedData" \
+            BAT_YOUTUBE_IOS_CLIENT_ID="$BAT_YOUTUBE_IOS_CLIENT_ID" BAT_YOUTUBE_IOS_CALLBACK_SCHEME="$scheme" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Pacchetto IPA beta non firmato
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/BATDerivedData/Build/Products/Release-iphoneos/"*.app "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qr BAT-tv-MultiLive-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BAT-tv-MultiLive-unsigned
+          path: ${{ runner.temp }}/ipa/BAT-tv-MultiLive-unsigned.ipa
       - name: Verifica grafica ufficiale e migrazione partita
         run: tests/render-ios.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: BAT-native-render-check
@@ -61,19 +77,51 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            Android/**/*.gradle
+            Android/gradle.properties
+            Android/gradle/wrapper/gradle-wrapper.properties
       - name: Prepara Android SDK 36
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
           "$SDKMANAGER" 'platforms;android-36' 'build-tools;35.0.0'
       - name: Compila Android
         working-directory: Android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - uses: actions/upload-artifact@v4
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            log="$RUNNER_TEMP/bat-gradle-$attempt.log"
+            if ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eiq 'status code 429|HTTP (error )?429|429 Too Many Requests' "$log"; then
+              echo "::error::Gradle failed without HTTP 429; inspect the compilation or test error."
+              exit 1
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              echo "::error::Dependency server still rate-limited after three attempts."
+              exit 1
+            fi
+            delay=$((attempt * 60))
+            echo "::warning::Dependency download rate-limited (HTTP 429); retrying in ${delay}s."
+            sleep "$delay"
+          done
+      - name: Impronta certificato APK per OAuth Android
+        run: |
+          APK="$(find Android/app/build/outputs/apk/debug -name "*.apk" -print -quit)"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: BAT-tv-MultiLive-APK
+          path: Android/app/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: BAT-Android-native-render-check
