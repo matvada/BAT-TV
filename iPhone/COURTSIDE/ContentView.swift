@@ -245,13 +245,7 @@ struct BATHybridView: UIViewRepresentable {
                 connectYouTube()
             case "youtubeDisconnect":
                 guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy else { return }
-                youtube.disconnect()
-                youtubeStreams = []
-                camera.streamKey = ""
-                camera.configureDestination()
-                camera.confirmYouTubeAuto(false)
-                emitYouTubeAccount()
-                emit(["type": "youtubeEvent", "busy": false, "message": "Account scollegato da BAT TV"])
+                disconnectYouTube()
             case "youtubeSelectStream":
                 guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy,
                       let id = object["id"] as? String, let stream = youtubeStreams.first(where: { $0["id"] as? String == id }),
@@ -291,6 +285,21 @@ struct BATHybridView: UIViewRepresentable {
                 return ["id": id, "title": snippet["title"] as? String ?? "Stream"]
             }
             emit(["type": "youtubeAccount", "title": youtube.channelTitle, "streams": list])
+        }
+        private func disconnectYouTube() {
+            camera.youtubeEventBusy = true
+            youtubeStreams = []
+            youtubeEventLink = ""
+            camera.streamKey = ""
+            camera.configureDestination()
+            camera.confirmYouTubeAuto(false)
+            emit(["type": "youtubeEvent", "busy": true, "message": "Scollegamento account…"])
+            Task { @MainActor in
+                defer { camera.youtubeEventBusy = false }
+                let revoked = await youtube.revoke()
+                emitYouTubeAccount()
+                emit(["type": "youtubeEvent", "busy": false, "message": revoked ? "Account scollegato" : "Scollegato da BAT TV; revoca Google non riuscita."])
+            }
         }
         private func restoreYouTube() {
             guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy, youtube.hasSession, youtubeStreams.isEmpty else { return }
@@ -525,6 +534,21 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
         UserDefaults.standard.removeObject(forKey: "youtube.channel.title")
         UserDefaults.standard.removeObject(forKey: "youtube.channel.id")
         accessToken = ""; expiresAt = .distantPast
+    }
+    func revoke() async -> Bool {
+        let token = refreshToken
+        disconnect()
+        guard !token.isEmpty else { return true }
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/revoke")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        request.httpBody = Data(("token=" + (token.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")).utf8)
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode == 200
+        } catch { return false }
     }
     private func tokenRequest(_ fields: [String: String]) async throws -> String {
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
