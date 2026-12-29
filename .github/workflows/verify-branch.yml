@@ -40,6 +40,7 @@ jobs:
           name: BAT-regia-tablet-check
           path: ${{ runner.temp }}/regia-tablet.png
   iphone:
+    needs: tablet-controls
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -76,6 +77,7 @@ jobs:
           name: BAT-native-render-check
           path: native-render-check/*.png
   android:
+    needs: tablet-controls
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
