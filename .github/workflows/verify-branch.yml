@@ -8,6 +8,8 @@ on:
       - 'Android/**'
       - 'tests/**'
       - '.github/workflows/verify-branch.yml'
+      - '.github/workflows/ios-ipa.yml'
+      - 'scripts/check_android_signature.sh'
 
 permissions:
   contents: read
@@ -113,7 +115,29 @@ jobs:
             echo "::warning::Dependency download rate-limited (HTTP 429); retrying in ${delay}s."
             sleep "$delay"
           done
-      - name: Impronta certificato APK per OAuth Android
+      - name: Verifica firma release con certificato temporaneo (solo test)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export BAT_ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/bat-test-signing.p12"
+          export BAT_ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$BAT_ANDROID_KEYSTORE_PASSWORD"
+          trap 'rm -f "$BAT_ANDROID_KEYSTORE_PATH"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 30 \
+            -alias battv -dname "CN=BAT TV CI TEST" -keystore "$BAT_ANDROID_KEYSTORE_PATH" \
+            -storepass:env BAT_ANDROID_KEYSTORE_PASSWORD -noprompt
+          sha1="$(keytool -exportcert -alias battv -keystore "$BAT_ANDROID_KEYSTORE_PATH" \
+            -storepass:env BAT_ANDROID_KEYSTORE_PASSWORD | sha1sum | cut -d' ' -f1)"
+          (cd Android && ./gradlew --no-daemon :app:assembleRelease)
+          apk="Android/app/build/outputs/apk/release/app-release.apk"
+          bash scripts/check_android_signature.sh "$apk" "$sha1"
+          if bash scripts/check_android_signature.sh "$apk" 0000000000000000000000000000000000000000; then
+            echo "::error::Impronta errata accettata"
+            exit 1
+          fi
+          rm -f "$apk"
+      - name: Impronta certificato APK debug (non registrare per produzione)
         run: |
           APK="$(find Android/app/build/outputs/apk/debug -name "*.apk" -print -quit)"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
