@@ -14,6 +14,22 @@ import java.io.*;
 @Config(sdk=35)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class BroadcastTest {
+ @Test public void channelLogoHasWhiteDetailAndTransparentBackground()throws Exception{
+  BitmapFactory.Options options=new BitmapFactory.Options();options.inScaled=false;
+  Bitmap source=BitmapFactory.decodeResource(RuntimeEnvironment.getApplication().getResources(),R.drawable.bat_icon,options);
+  Bitmap mask=BroadcastRenderer.channelMask(source);assertNotNull(mask);
+  Bitmap b=Bitmap.createBitmap(1280,720,Bitmap.Config.ARGB_8888);
+  BroadcastRenderer.drawChannel(new Canvas(b),mask);
+  int min=255,max=0,nonzero=0;
+  for(int y=29;y<82;y++)for(int x=1183;x<1234;x++){
+   int c=b.getPixel(x,y),alpha=Color.alpha(c);if(alpha>0){nonzero++;assertTrue(Color.red(c)>235&&Color.green(c)>235&&Color.blue(c)>235);min=Math.min(min,alpha);max=Math.max(max,alpha);}
+  }
+  assertTrue(nonzero>1000);assertTrue("Watermark detail flattened",max-min>12);assertTrue(max<110);
+  assertEquals(0,Color.alpha(b.getPixel(1100,50)));
+  File dir=new File("build/native-render-check");dir.mkdirs();
+  Bitmap preview=Bitmap.createBitmap(1280,720,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(preview);c.drawColor(Color.rgb(65,40,95));c.drawBitmap(b,0,0,null);
+  try(FileOutputStream out=new FileOutputStream(new File(dir,"watermark.png"))){preview.compress(Bitmap.CompressFormat.PNG,100,out);}
+ }
  @Test public void audioResamplingPreservesDurationAndLevel(){
   byte[] pcm=new byte[64000];for(int i=0;i<pcm.length;i+=2){pcm[i]=(byte)0xe8;pcm[i+1]=3;}
   byte[] result=Soundboard.resample48k(pcm);assertEquals(96000,result.length);
