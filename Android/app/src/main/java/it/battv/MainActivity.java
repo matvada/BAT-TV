@@ -35,6 +35,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
  private boolean youtubeEventBusy=false;
  private JSONObject pendingYouTubeEvent;
  private JSONArray youtubeStreams=new JSONArray();
+ private boolean youtubeInteractive=true;
  private String youtubeEventLink="";
  private JSONObject liveEnvelope() throws JSONException{return game.envelope(ready,live).put("livePlatform",platform).put("youtubeAutoConfirmed",youtubeAutoConfirmed);}
  private void emitYouTubeAuto(){try{emit(new JSONObject().put("type","youtubeAuto").put("confirmed",youtubeAutoConfirmed));}catch(JSONException ignored){}}
@@ -136,7 +137,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   try{emit(new JSONObject().put("type","role").put("role",role).put("pin",pin));}catch(JSONException ignored){}
   if(!role.isEmpty()&&permissions(role.equals("camera")))activateRole();
  }
- private void activateRole(){if(role.equals("camera")){link.host();try{emitDestination();emitYouTubeAuto();emitYouTubeAccount();emit(liveEnvelope());emit(new JSONObject().put("type","quality").put("height",videoHeight));}catch(JSONException ignored){}}else link.scan();}
+ private void activateRole(){if(role.equals("camera")){link.host();try{emitDestination();emitYouTubeAuto();emitYouTubeAccount();emit(liveEnvelope());emit(new JSONObject().put("type","quality").put("height",videoHeight));}catch(JSONException ignored){}restoreYouTube();}else link.scan();}
  private void setQuality(int height){
   if(height!=480&&height!=720&&height!=1080)return;
   if(live||wantsLive||(camera!=null&&camera.isStreaming())){status("Ferma l’invio prima di cambiare risoluzione");return;}
@@ -242,7 +243,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
     case "cameraQuality":if(role.equals("camera"))setQuality(o.optInt("height"));break;
     case "cameraFocus":if(role.equals("camera"))focusCamera(o.optDouble("x"),o.optDouble("y"));break;
     case "cameraZoom":if(role.equals("camera"))zoomCamera(o.optDouble("ratio",1));break;
-    case "platform":if(!role.equals("camera"))break;if(youtubeEventBusy){emitDestination();break;}if(!destinationLocked()&&Arrays.asList("facebook","youtube").contains(o.optString("platform"))){if(!platform.equals(o.optString("platform")))youtubeAutoConfirmed=false;platform=o.optString("platform");getPreferences(0).edit().putString("livePlatform",platform).apply();loadDestination();}else status("Ferma prima la diretta");emitDestination();emitYouTubeAuto();emitYouTubeAccount();break;
+    case "platform":if(!role.equals("camera"))break;if(youtubeEventBusy){emitDestination();break;}if(!destinationLocked()&&Arrays.asList("facebook","youtube").contains(o.optString("platform"))){if(!platform.equals(o.optString("platform")))youtubeAutoConfirmed=false;platform=o.optString("platform");getPreferences(0).edit().putString("livePlatform",platform).apply();loadDestination();}else status("Ferma prima la diretta");emitDestination();emitYouTubeAuto();emitYouTubeAccount();restoreYouTube();break;
     case "youtubeCreateEvent":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy)createYouTubeEvent(o);break;
     case "youtubeCopyLink":if(role.equals("camera")&&!youtubeEventLink.isEmpty()){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Link YouTube",youtubeEventLink));status("Link YouTube copiato");}break;
     case "youtubeConnect":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy)authorizeYouTube(null);break;
@@ -296,19 +297,22 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   try{YouTubeEventService.validate(object);}catch(Exception e){finishYouTubeEvent("Dati evento non validi","");return;}
   authorizeYouTube(object);
  }
- private void authorizeYouTube(JSONObject object){
+ private void restoreYouTube(){if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy&&youtubeStreams.length()==0&&!getPreferences(0).getString("yt.channel","").isEmpty())authorizeYouTube(null,false);}
+ private void authorizeYouTube(JSONObject object){authorizeYouTube(object,true);}
+ private void authorizeYouTube(JSONObject object,boolean interactive){
+  youtubeInteractive=interactive;
   youtubeAutoConfirmed=false;emitYouTubeAuto();youtubeEventBusy=true;pendingYouTubeEvent=object;youtubeEventLink="";youtubeEventStatus(true,object==null?"Collegamento e aggiornamento stream…":"Autorizzazione Google e creazione evento…","");
   AuthorizationRequest.Builder builder=AuthorizationRequest.builder().setRequestedScopes(Collections.singletonList(new Scope("https://www.googleapis.com/auth/youtube.force-ssl")));
   String account=getPreferences(0).getString("yt.account","");
   if(!account.isEmpty())builder.setAccount(new android.accounts.Account(account,"com.google"));
   AuthorizationRequest request=builder.build();
-  Identity.getAuthorizationClient(this).authorize(request).addOnSuccessListener(result->{if(!youtubeEventBusy||isDestroyed())return;if(result.hasResolution()){try{startIntentSenderForResult(result.getPendingIntent().getIntentSender(),2041,null,0,0,0);}catch(Exception e){finishYouTubeEvent("Impossibile aprire l’autorizzazione Google","");}}else authorizedYouTube(result);}).addOnFailureListener(e->finishYouTubeEvent("Autorizzazione Google non riuscita: verifica account, Play Services e client OAuth Android",""));
+  Identity.getAuthorizationClient(this).authorize(request).addOnSuccessListener(result->{if(!youtubeEventBusy||isDestroyed())return;if(result.hasResolution()){if(!youtubeInteractive){finishYouTubeEvent("Autorizzazione scaduta · collega nuovamente YouTube","");return;}try{startIntentSenderForResult(result.getPendingIntent().getIntentSender(),2041,null,0,0,0);}catch(Exception e){finishYouTubeEvent("Impossibile aprire l’autorizzazione Google","");}}else authorizedYouTube(result);}).addOnFailureListener(e->finishYouTubeEvent("Autorizzazione Google non riuscita: verifica account, Play Services e client OAuth Android",""));
  }
  private void authorizedYouTube(AuthorizationResult authorization){
   final String token=authorization.getAccessToken();final JSONObject event=pendingYouTubeEvent;
   if(!youtubeEventBusy||token==null||token.isEmpty()){finishYouTubeEvent("Permesso YouTube non concesso","");return;}
   com.google.android.gms.auth.api.signin.GoogleSignInAccount g=authorization.toGoogleSignInAccount();
-  final String account=g!=null&&g.getAccount()!=null?g.getAccount().name:"";
+  final String account=g!=null&&g.getAccount()!=null?g.getAccount().name:getPreferences(0).getString("yt.account","");
   final String expected=getPreferences(0).getString("yt.channel","");
   new Thread(()->{try{
    JSONObject channel=YouTubeEventService.channel(token);
@@ -324,7 +328,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
     try{emitDestination();emitYouTubeAuto();emit(liveEnvelope());link.send(liveEnvelope());}catch(JSONException ignored){}
     finishYouTubeEvent("Evento creato. Avvia la diretta quando sei pronto.",result.link);
    });
-  }catch(Exception e){main.post(()->{if(!isDestroyed())finishYouTubeEvent("Operazione YouTube non riuscita. "+(e.getMessage()!=null&&e.getMessage().contains("HTTP ")?e.getMessage():"Verifica canale, permessi o stream."),"");});}},"bat-youtube-event").start();
+  }catch(Exception e){main.post(()->{if(!isDestroyed()){youtubeStreams=new JSONArray();emitYouTubeAccount();finishYouTubeEvent("Operazione YouTube non riuscita. "+(e.getMessage()!=null&&e.getMessage().contains("HTTP ")?e.getMessage():"Verifica canale, permessi o stream."),"");}});}},"bat-youtube-event").start();
  }
  @Override protected void onDestroy(){if(reader!=null)reader.close();main.removeCallbacksAndMessages(null);stopCamera();link.close();web.destroy();super.onDestroy();}
 }
