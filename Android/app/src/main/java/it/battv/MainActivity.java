@@ -247,7 +247,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
     case "youtubeCreateEvent":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy)createYouTubeEvent(o);break;
     case "youtubeCopyLink":if(role.equals("camera")&&!youtubeEventLink.isEmpty()){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Link YouTube",youtubeEventLink));status("Link YouTube copiato");}break;
     case "youtubeConnect":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy)authorizeYouTube(null);break;
-    case "youtubeDisconnect":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy){getPreferences(0).edit().remove("yt.account").remove("yt.channel").remove("yt.title").apply();youtubeStreams=new JSONArray();streamKey="";sessionKeys.remove("youtube");youtubeAutoConfirmed=false;emitDestination();emitYouTubeAuto();emitYouTubeAccount();status("Account scollegato da BAT TV");}break;
+    case "youtubeDisconnect":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy)disconnectYouTube();break;
     case "youtubeSelectStream":if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy){for(int i=0;i<youtubeStreams.length();i++){JSONObject st=youtubeStreams.optJSONObject(i);if(st!=null&&st.optString("id").equals(o.optString("id"))){try{if("active".equals(st.getJSONObject("status").optString("streamStatus")))throw new Exception();YouTubeEventService.Result d=YouTubeEventService.destination(st);serverUrl=d.server;streamKey=d.key;sessionKeys.put("youtube",streamKey);youtubeAutoConfirmed=false;emitDestination();emitYouTubeAuto();}catch(Exception e){status("Stream non disponibile o già in uso");}break;}}}break;
     case "facebookProducer":if(role.equals("camera")&&platform.equals("facebook")&&!destinationLocked())startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.facebook.com/live/producer")));break;
     case "destination":if(!role.equals("camera")||youtubeEventBusy||destinationLocked()||!platform.equals(o.optString("platform")))break;serverUrl=o.optString("url").trim();streamKey=o.optString("key").trim();sessionKeys.put(platform,streamKey);getPreferences(0).edit().putString("server."+platform,serverUrl).apply();if(platform.equals("youtube"))youtubeAutoConfirmed=o.optBoolean("youtubeAuto")&&!streamKey.isEmpty();emitYouTubeAuto();status(platform.equals("youtube")&&!youtubeAutoConfirmed?"Destinazione salvata · conferma gli automatismi YouTube per avviare":"Destinazione salvata · chiave solo in memoria fino alla chiusura");break;
@@ -296,6 +296,16 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
  private void createYouTubeEvent(JSONObject object){
   try{YouTubeEventService.validate(object);}catch(Exception e){finishYouTubeEvent("Dati evento non validi","");return;}
   authorizeYouTube(object);
+ }
+ private void disconnectYouTube(){
+  String account=getPreferences(0).getString("yt.account","");
+  getPreferences(0).edit().remove("yt.account").remove("yt.channel").remove("yt.title").apply();
+  youtubeStreams=new JSONArray();youtubeEventLink="";streamKey="";sessionKeys.remove("youtube");youtubeAutoConfirmed=false;
+  try{emitDestination();}catch(JSONException ignored){}emitYouTubeAuto();emitYouTubeAccount();
+  if(account.isEmpty()){finishYouTubeEvent("Scollegato da BAT TV. Revoca eventuali permessi nelle impostazioni Google.","");return;}
+  youtubeEventBusy=true;youtubeEventStatus(true,"Scollegamento account…","");
+  com.google.android.gms.auth.api.identity.RevokeAccessRequest request=com.google.android.gms.auth.api.identity.RevokeAccessRequest.builder().setAccount(new android.accounts.Account(account,"com.google")).setScopes(Collections.singletonList(new Scope("https://www.googleapis.com/auth/youtube.force-ssl"))).build();
+  Identity.getAuthorizationClient(this).revokeAccess(request).addOnCompleteListener(t->{if(!isDestroyed())finishYouTubeEvent(t.isSuccessful()?"Account scollegato":"Scollegato da BAT TV; revoca Google non riuscita.","");});
  }
  private void restoreYouTube(){if(role.equals("camera")&&platform.equals("youtube")&&!destinationLocked()&&!youtubeEventBusy&&youtubeStreams.length()==0&&!getPreferences(0).getString("yt.channel","").isEmpty())authorizeYouTube(null,false);}
  private void authorizeYouTube(JSONObject object){authorizeYouTube(object,true);}
