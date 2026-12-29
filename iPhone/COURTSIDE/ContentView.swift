@@ -5,6 +5,7 @@ import Combine
 import AVFoundation
 import AuthenticationServices
 import CryptoKit
+import Security
 
 enum BATBrand {
     static let purple = UIColor(red: 81/255, green: 42/255, blue: 125/255, alpha: 1)
@@ -157,6 +158,7 @@ struct BATHybridView: UIViewRepresentable {
         private var subscriptions = Set<AnyCancellable>()
         private let youtube = BATYouTubeEventService()
         private var youtubeEventLink = ""
+        private var youtubeStreams: [[String: Any]] = []
         private var role = ""
         private var reader: BoardReader?
         private var readerActive = false
@@ -207,7 +209,7 @@ struct BATHybridView: UIViewRepresentable {
                     emit(["type": "quality", "height": camera.quality])
                     emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
                     emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
-                    if selected == "camera" { camera.bridge.start() }
+                    if selected == "camera" { camera.bridge.start(); emitYouTubeAccount() }
                     else if !selected.isEmpty { camera.bridge.startController() }
                 }
             case "readerStart": startReader()
@@ -238,13 +240,31 @@ struct BATHybridView: UIViewRepresentable {
                 guard role == "camera", !youtubeEventLink.isEmpty else { return }
                 UIPasteboard.general.string = youtubeEventLink
                 emit(["type": "status", "message": "Link YouTube copiato"])
-            case "youtubeStudio":
-                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked else { return }
-                if let url = URL(string: "https://studio.youtube.com/") { UIApplication.shared.open(url) }
+            case "youtubeConnect":
+                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy else { return }
+                connectYouTube()
+            case "youtubeDisconnect":
+                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy else { return }
+                youtube.disconnect()
+                youtubeStreams = []
+                camera.streamKey = ""
+                camera.configureDestination()
+                camera.confirmYouTubeAuto(false)
+                emitYouTubeAccount()
+                emit(["type": "youtubeEvent", "busy": false, "message": "Account scollegato da BAT TV"])
+            case "youtubeSelectStream":
+                guard role == "camera", camera.platform == "youtube", !camera.destinationLocked, !camera.youtubeEventBusy,
+                      let id = object["id"] as? String, let stream = youtubeStreams.first(where: { $0["id"] as? String == id }),
+                      let dest = try? youtube.destination(stream) else { return }
+                camera.serverURL = dest.server
+                camera.streamKey = dest.key
+                camera.configureDestination()
+                camera.confirmYouTubeAuto(false)
             case "platform":
                 guard !camera.youtubeEventBusy else { emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey]); return }
                 guard role == "camera" else { return }
                 camera.selectPlatform(object["platform"] as? String ?? "")
+                emitYouTubeAccount()
                 emit(["type": "destination", "platform": camera.platform, "url": camera.serverURL, "key": camera.streamKey])
                 emit(["type": "youtubeAuto", "confirmed": camera.youtubeAutoConfirmed])
                 if camera.destinationLocked { emit(["type": "status", "message": "Ferma prima la diretta"]) }
@@ -263,6 +283,29 @@ struct BATHybridView: UIViewRepresentable {
             default: break
             }
         }
+        private func emitYouTubeAccount() {
+            let list = youtubeStreams.compactMap { stream -> [String: String]? in
+                guard let id = stream["id"] as? String, let snippet = stream["snippet"] as? [String: Any],
+                      (stream["status"] as? [String: Any])?["streamStatus"] as? String != "active" else { return nil }
+                return ["id": id, "title": snippet["title"] as? String ?? "Stream"]
+            }
+            emit(["type": "youtubeAccount", "title": youtube.channelTitle, "streams": list])
+        }
+        private func connectYouTube() {
+            camera.youtubeEventBusy = true
+            emit(["type": "youtubeEvent", "busy": true, "message": "Collegamento e aggiornamento stream…"])
+            Task { @MainActor in
+                defer { camera.youtubeEventBusy = false }
+                do {
+                    youtubeStreams = try await youtube.connect()
+                    emitYouTubeAccount()
+                    emit(["type": "youtubeEvent", "busy": false, "message": "Canale collegato · seleziona uno stream o crea un evento"])
+                } catch {
+                    emitYouTubeAccount()
+                    emit(["type": "youtubeEvent", "busy": false, "message": error.localizedDescription])
+                }
+            }
+        }
         private func createYouTubeEvent(_ object: [String: Any]) {
             camera.confirmYouTubeAuto(false)
             camera.youtubeEventBusy = true
@@ -272,6 +315,7 @@ struct BATHybridView: UIViewRepresentable {
                 defer { camera.youtubeEventBusy = false }
                 do {
                     let result = try await youtube.create(object)
+                    emitYouTubeAccount()
                     youtubeEventLink = result.link
                     guard role == "camera", camera.platform == "youtube", !camera.destinationLocked else {
                         emit(["type": "youtubeEvent", "busy": false, "link": result.link, "message": "Evento creato; destinazione non applicata"]); return
@@ -445,6 +489,54 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
     struct EventResult { let server: String; let key: String; let link: String }
     struct Failure: LocalizedError { let message: String; var errorDescription: String? { message } }
     private var session: ASWebAuthenticationSession?
+    private var accessToken = ""
+    private var expiresAt = Date.distantPast
+    private var keychainQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "it.courtside.camera.youtube.oauth", kSecAttrAccount as String: "refresh"]
+    }
+    private var refreshToken: String {
+        var query = keychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+    private func storeRefresh(_ value: String) throws {
+        let data = Data(value.utf8)
+        let status = SecItemUpdate(keychainQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var query = keychainQuery
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw fail("Portachiavi non disponibile.") }
+        } else if status != errSecSuccess { throw fail("Portachiavi non disponibile.") }
+    }
+    var channelTitle: String { refreshToken.isEmpty ? "" : UserDefaults.standard.string(forKey: "youtube.channel.title") ?? "" }
+    func disconnect() {
+        SecItemDelete(keychainQuery as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: "youtube.channel.title")
+        UserDefaults.standard.removeObject(forKey: "youtube.channel.id")
+        accessToken = ""; expiresAt = .distantPast
+    }
+    private func tokenRequest(_ fields: [String: String]) async throws -> String {
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"; request.timeoutInterval = 30
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        request.httpBody = Data(fields.map { $0.key + "=" + ($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "") }.joined(separator: "&").utf8)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let token = json["access_token"] as? String, !token.isEmpty else {
+            if json["error"] as? String == "invalid_grant" { disconnect(); throw fail("Autorizzazione scaduta: collega nuovamente YouTube.") }
+            throw fail("Autorizzazione Google non riuscita.")
+        }
+        if let refresh = json["refresh_token"] as? String, !refresh.isEmpty { try storeRefresh(refresh) }
+        guard !refreshToken.isEmpty else { throw fail("Google non ha concesso accesso persistente. Ricollega l’account.") }
+        accessToken = token
+        expiresAt = Date().addingTimeInterval((json["expires_in"] as? Double ?? 3600) - 60)
+        return token
+    }
     private func fail(_ message: String) -> Failure { Failure(message: message) }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }.first(where: { $0.isKeyWindow }) ?? ASPresentationAnchor()
@@ -457,13 +549,15 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
               client.hasSuffix(".apps.googleusercontent.com"), !client.isEmpty else {
             throw fail("Client OAuth iOS non configurato. Usa la configurazione manuale oppure configura Google Cloud.")
         }
+        if !accessToken.isEmpty, expiresAt > Date() { return accessToken }
+        if !refreshToken.isEmpty { return try await tokenRequest(["client_id": client, "grant_type": "refresh_token", "refresh_token": refreshToken]) }
         let scheme = "com.googleusercontent.apps." + String(client.dropLast(".apps.googleusercontent.com".count))
         let redirect = scheme + ":/oauthredirect"
         let verifier = base64url(Data((0..<48).map { _ in UInt8.random(in: 0...255) }))
         let challenge = base64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         let state = UUID().uuidString
         var auth = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
-        auth.queryItems = ["client_id":client,"redirect_uri":redirect,"response_type":"code","scope":"https://www.googleapis.com/auth/youtube.force-ssl","state":state,"code_challenge":challenge,"code_challenge_method":"S256","prompt":"select_account"].map { URLQueryItem(name:$0.key,value:$0.value) }
+        auth.queryItems = ["client_id":client,"redirect_uri":redirect,"response_type":"code","scope":"https://www.googleapis.com/auth/youtube.force-ssl","state":state,"code_challenge":challenge,"code_challenge_method":"S256","prompt":"consent select_account","access_type":"offline"].map { URLQueryItem(name:$0.key,value:$0.value) }
         defer { session = nil }
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
             let flow = ASWebAuthenticationSession(url: auth.url!, callbackURLScheme: scheme) { url, error in
@@ -477,22 +571,12 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
         let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard query.first(where: {$0.name == "state"})?.value == state,
               let code = query.first(where: {$0.name == "code"})?.value else { throw fail("Permesso Google non concesso o risposta OAuth non valida.") }
-        var request = URLRequest(url: URL(string:"https://oauth2.googleapis.com/token")!)
-        request.httpMethod = "POST"; request.timeoutInterval = 30
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField:"Content-Type")
-        let allowed = CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        let fields = ["client_id":client,"redirect_uri":redirect,"code":code,"code_verifier":verifier,"grant_type":"authorization_code"]
-        request.httpBody = Data(fields.map { $0.key + "=" + ($0.value.addingPercentEncoding(withAllowedCharacters:allowed) ?? "") }.joined(separator:"&").utf8)
-        let (data,response) = try await URLSession.shared.data(for:request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = try JSONSerialization.jsonObject(with:data) as? [String:Any],
-              let token = json["access_token"] as? String, !token.isEmpty else { throw fail("Scambio OAuth Google non riuscito. Verifica il client iOS.") }
-        return token
+        return try await tokenRequest(["client_id":client,"redirect_uri":redirect,"code":code,"code_verifier":verifier,"grant_type":"authorization_code"])
     }
-    private func api(_ path:String, _ params:[String:String], _ body:[String:Any]?, _ token:String, stage:String) async throws -> [String:Any] {
+    private func api(_ path:String, _ params:[String:String], _ body:[String:Any]?, _ token:String, stage:String, method:String = "POST") async throws -> [String:Any] {
         var url = URLComponents(string:"https://www.googleapis.com/youtube/v3/" + path)!
         url.queryItems = params.map { URLQueryItem(name:$0.key,value:$0.value) }
-        var request = URLRequest(url:url.url!); request.httpMethod = "POST"; request.timeoutInterval = 30
+        var request = URLRequest(url:url.url!); request.httpMethod = method; request.timeoutInterval = 30
         request.setValue("Bearer " + token,forHTTPHeaderField:"Authorization")
         if let body { request.setValue("application/json",forHTTPHeaderField:"Content-Type"); request.httpBody = try JSONSerialization.data(withJSONObject:body) }
         let (data,response) = try await URLSession.shared.data(for:request)
@@ -505,6 +589,39 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
         }
         return json
     }
+    private func verifyChannel(_ token: String) async throws {
+        let result = try await api("channels", ["part":"id,snippet","mine":"true"], nil, token, stage:"Canale YouTube", method:"GET")
+        guard let items = result["items"] as? [[String: Any]], items.count == 1,
+              let id = items[0]["id"] as? String, let snippet = items[0]["snippet"] as? [String: Any], let title = snippet["title"] as? String else {
+            throw fail("Seleziona un account associato a un solo canale YouTube.")
+        }
+        if let expected = UserDefaults.standard.string(forKey: "youtube.channel.id"), expected != id { throw fail("Canale diverso: scollega e ricollega l’account.") }
+        UserDefaults.standard.set(id, forKey: "youtube.channel.id")
+        UserDefaults.standard.set(title, forKey: "youtube.channel.title")
+    }
+    private func streams(_ token: String) async throws -> [[String: Any]] {
+        var list: [[String: Any]] = [], page = "", pages = 0
+        repeat {
+            var params = ["part":"id,snippet,cdn,contentDetails,status","mine":"true","maxResults":"50"]
+            if !page.isEmpty { params["pageToken"] = page }
+            let result = try await api("liveStreams", params, nil, token, stage:"Elenco stream", method:"GET")
+            list += (result["items"] as? [[String: Any]] ?? []).filter { (try? destination($0)) != nil }
+            page = result["nextPageToken"] as? String ?? ""; pages += 1
+        } while !page.isEmpty && pages < 10
+        return list
+    }
+    func connect() async throws -> [[String: Any]] {
+        let token = try await authorize()
+        try await verifyChannel(token)
+        return try await streams(token)
+    }
+    func destination(_ stream: [String: Any]) throws -> EventResult {
+        guard let cdn = stream["cdn"] as? [String: Any], let ingestion = cdn["ingestionInfo"] as? [String: Any],
+              let server = ingestion["rtmpsIngestionAddress"] as? String, let key = ingestion["streamName"] as? String, !key.isEmpty,
+              let address = URL(string: server), address.scheme == "rtmps", address.host?.hasSuffix(".youtube.com") == true,
+              (stream["status"] as? [String: Any])?["streamStatus"] as? String != "active" else { throw fail("Stream non disponibile o già in uso.") }
+        return EventResult(server: server, key: key, link: "")
+    }
     func create(_ object:[String:Any]) async throws -> EventResult {
         let title = (object["title"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
         let description = object["description"] as? String ?? ""
@@ -515,10 +632,17 @@ private final class BATYouTubeEventService: NSObject, ASWebAuthenticationPresent
         let date = input.isEmpty ? Date().addingTimeInterval(60) : iso.date(from:input)
         guard let date,date > Date() else { throw fail("Scegli una data futura.") }
         let token = try await authorize()
+        try await verifyChannel(token)
         var eventID = ""
         do {
-            let stream = try await api("liveStreams",["part":"snippet,cdn,contentDetails"],["snippet":["title":title],"cdn":["ingestionType":"rtmp","resolution":"variable","frameRate":"variable"],"contentDetails":["isReusable":false]],token,stage:"Creazione flusso")
-            guard let streamID=stream["id"] as? String,let cdn=stream["cdn"] as? [String:Any],let ingestion=cdn["ingestionInfo"] as? [String:Any],let server=ingestion["rtmpsIngestionAddress"] as? String,let key=ingestion["streamName"] as? String,!key.isEmpty,let address=URL(string:server),address.scheme=="rtmps",address.host?.hasSuffix(".youtube.com")==true else { throw fail("YouTube non ha restituito una destinazione RTMPS valida.") }
+            let stream: [String: Any]
+            if let selected = object["streamId"] as? String, !selected.isEmpty {
+                guard let item = try await streams(token).first(where: { $0["id"] as? String == selected }) else { throw fail("Stream non disponibile.") }
+                stream = item
+            } else { stream = try await api("liveStreams",["part":"snippet,cdn,contentDetails"],["snippet":["title":title],"cdn":["ingestionType":"rtmp","resolution":"variable","frameRate":"variable"],"contentDetails":["isReusable":false]],token,stage:"Creazione flusso") }
+            guard let streamID = stream["id"] as? String else { throw fail("Stream non disponibile.") }
+            let dest = try destination(stream)
+            let server = dest.server, key = dest.key
             let broadcast = try await api("liveBroadcasts",["part":"snippet,status,contentDetails"],["snippet":["title":title,"description":description,"scheduledStartTime":iso.string(from:max(date,Date().addingTimeInterval(30)))],"status":["privacyStatus":privacy,"selfDeclaredMadeForKids":kids],"contentDetails":["enableAutoStart":true,"enableAutoStop":true]],token,stage:"Creazione evento")
             guard let id=broadcast["id"] as? String,!id.isEmpty else { throw fail("Identificativo evento mancante.") }
             eventID=id
