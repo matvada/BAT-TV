@@ -2,6 +2,10 @@ name: BAT tv · IPA e APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-request.txt'
 
 permissions:
   contents: read
@@ -11,8 +15,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verifica richiesta esplicita di pubblicazione
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" == push ]]; then
+            grep -Fx "publish 1.0.${GITHUB_RUN_NUMBER}" .github/release-request.txt
+          fi
+          python3 -c 'import json,os; v=json.load(open("altstore.json"))["apps"][0]["versions"][0]["version"]; assert int(os.environ["GITHUB_RUN_NUMBER"]) > int(v.split(".")[-1]), "Versione non superiore alla release corrente"'
   iphone:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: authorize
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -50,7 +67,8 @@ jobs:
           path: BAT-tv-1.0.*-iPhone.ipa
           if-no-files-found: error
   android:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: authorize
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -87,7 +105,7 @@ jobs:
           path: BAT-tv-1.0.*-Android.apk
           if-no-files-found: error
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     needs: [iphone, android]
     runs-on: ubuntu-latest
     permissions:
