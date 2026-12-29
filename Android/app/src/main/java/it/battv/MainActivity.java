@@ -65,7 +65,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}});
   web.addJavascriptInterface(new Bridge(),"Native");frame.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(frame);web.loadUrl("file:///android_asset/index.html");
   showSplash(frame);
-  logo=BitmapFactory.decodeResource(getResources(),R.drawable.bat_icon);
+  BitmapFactory.Options logoOptions=new BitmapFactory.Options();logoOptions.inScaled=false;logo=BroadcastRenderer.channelMask(BitmapFactory.decodeResource(getResources(),R.drawable.bat_icon,logoOptions));
   try(java.io.InputStream input=getAssets().open("bat_watermark.jpg")){scoreWatermark=BitmapFactory.decodeStream(input);}catch(java.io.IOException e){android.util.Log.w("BAT tv","Filigrana non disponibile",e);}
   link=new BleLink(this,this);main.postDelayed(ticker,500);
  }
@@ -183,9 +183,7 @@ public final class MainActivity extends Activity implements BleLink.Events,Conne
   String overlay=s.optString("overlay");if(s.optDouble("overlayUntil")>0&&System.currentTimeMillis()>s.optDouble("overlayUntil"))overlay="";
   if(broadcastRenderer==null)broadcastRenderer=new BroadcastRenderer(getAssets());
   broadcastRenderer.setViewport(preview.getWidth(),preview.getHeight());broadcastRenderer.drawCard(c,p,s,overlay,System.currentTimeMillis());
-  p.setColor(Color.WHITE);p.setAlpha(255);p.setFilterBitmap(true);c.save();RectF visible=new RectF(0,0,1280,720);float channelWidth=visible.width()*.053f,channelX=visible.left+visible.width()*.917f,channelY=visible.top+visible.height()*.03f;RectF channel=new RectF(channelX,channelY,channelX+channelWidth,channelY+channelWidth);Path logoClip=new Path();logoClip.addRoundRect(channel,channelWidth*.18f,channelWidth*.18f,Path.Direction.CW);c.clipPath(logoClip);
-  p.setColor(Color.argb(13,255,255,255));c.drawRect(channel,p);
-  ColorMatrix gray=new ColorMatrix();gray.setSaturation(0);ColorMatrix light=new ColorMatrix(new float[]{.82f,0,0,0,63.75f,0,.82f,0,0,63.75f,0,0,.82f,0,63.75f,0,0,0,1,0});gray.postConcat(light);p.setColorFilter(new ColorMatrixColorFilter(gray));p.setAlpha(72);p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SCREEN));c.drawBitmap(logo,new Rect(106,80,918,892),channel,p);p.setColorFilter(null);p.setXfermode(null);p.setAlpha(255);c.restore();p.setStyle(Paint.Style.STROKE);p.setColor(Color.argb(38,255,255,255));p.setStrokeWidth(.7f);c.drawRoundRect(channel,channelWidth*.18f,channelWidth*.18f,p);p.setStyle(Paint.Style.FILL);
+  BroadcastRenderer.drawChannel(c,logo);
   if(filter!=null){filter.setImage(b);lastOverlayKey=renderKey;}
  }
  private BroadcastRenderer broadcastRenderer;
