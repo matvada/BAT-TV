@@ -15,6 +15,33 @@ final class BroadcastRenderer {
  }
  void setViewport(int width,int height){visibleRect=new RectF(0,0,1280,720);}
  BroadcastRenderer(AssetManager assets){this.assets=assets;}
+ // White luminance mask for screen-like compositing onto an independent transparent overlay.
+ // Unlike SCREEN on an empty Android bitmap, the shape remains white with varying alpha.
+ static Bitmap channelMask(Bitmap source){
+  if(source==null)return null;
+  int w=source.getWidth(),h=source.getHeight();
+  int left=Math.round(w*106f/1024),top=Math.round(h*80f/1024);
+  int side=Math.max(1,Math.min(Math.round(Math.min(w,h)*812f/1024),Math.min(w-left,h-top)));
+  Bitmap crop=Bitmap.createBitmap(source,left,top,side,side);
+  Bitmap scaled=Bitmap.createScaledBitmap(crop,256,256,true);
+  int[] pixels=new int[256*256];scaled.getPixels(pixels,0,256,0,0,256,256);
+  for(int i=0;i<pixels.length;i++){
+   int c=pixels[i];float l=(.2126f*Color.red(c)+.7152f*Color.green(c)+.0722f*Color.blue(c))/255f;
+   int alpha=Math.round(Color.alpha(c)*Math.max(0,Math.min(1,.82f*l+.15f)));
+   pixels[i]=Color.argb(alpha,255,255,255);
+  }
+  Bitmap mask=Bitmap.createBitmap(256,256,Bitmap.Config.ARGB_8888);mask.setPixels(pixels,0,256,0,0,256,256);
+  return mask;
+ }
+ static void drawChannel(Canvas c,Bitmap mask){
+  Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+  float w=1280*.053f,x=1280*.917f,y=720*.03f;
+  RectF rect=new RectF(x,y,x+w,y+w);float radius=w*.18f;
+  c.save();Path clip=new Path();clip.addRoundRect(rect,radius,radius,Path.Direction.CW);c.clipPath(clip);
+  p.setColor(Color.argb(13,255,255,255));c.drawRect(rect,p);
+  if(mask!=null){p.setColor(Color.WHITE);p.setAlpha(72);c.drawBitmap(mask,null,rect,p);}
+  c.restore();p.setStyle(Paint.Style.STROKE);p.setColor(Color.argb(38,255,255,255));p.setStrokeWidth(.7f);c.drawRoundRect(rect,radius,radius,p);
+ }
  private Typeface broadcastFont;
  private Bitmap kissArtwork;
  void drawCard(Canvas c,Paint p,JSONObject s,String kind,long now){

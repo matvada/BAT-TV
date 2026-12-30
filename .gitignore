@@ -6,3 +6,7 @@ Android/local.properties
 Android/signing/
 *.ipa
 *.apk
+*.p12
+*.pfx
+*.jks
+*.keystore

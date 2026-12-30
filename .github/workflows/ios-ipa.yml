@@ -86,19 +86,44 @@ jobs:
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
           "$SDKMANAGER" 'platforms;android-36' 'build-tools;35.0.0'
-      - name: Compila APK Android di prova
+      - name: Prepara keystore di produzione
+        env:
+          BAT_ANDROID_KEYSTORE_BASE64: ${{ secrets.BAT_ANDROID_KEYSTORE_BASE64 }}
+          BAT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BAT_ANDROID_KEYSTORE_PASSWORD }}
+          BAT_ANDROID_SIGNING_SHA1: ${{ vars.BAT_ANDROID_SIGNING_SHA1 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BAT_ANDROID_KEYSTORE_BASE64" || -z "$BAT_ANDROID_KEYSTORE_PASSWORD" || -z "$BAT_ANDROID_SIGNING_SHA1" ]]; then
+            echo "::error::Configurare i secret del keystore e la variabile SHA-1 Android prima di pubblicare."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$BAT_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/bat-tv-signing.p12"
+      - name: Compila APK Android firmato
         working-directory: Android
         shell: bash
+        env:
+          BAT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BAT_ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          set -o pipefail
+          set -euo pipefail
+          export BAT_ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/bat-tv-signing.p12"
           for attempt in 1 2 3; do
             log="$RUNNER_TEMP/gradle-$attempt.log"
-            if ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee "$log"; then exit 0; fi
+            if ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee "$log"; then exit 0; fi
             if ! grep -Eiq 'status code 429|HTTP (error )?429|429 Too Many Requests' "$log" || [[ "$attempt" == 3 ]]; then exit 1; fi
             sleep "$((attempt * 60))"
           done
-      - name: Prepara APK
-        run: cp Android/app/build/outputs/apk/debug/app-debug.apk "BAT-tv-1.0.${GITHUB_RUN_NUMBER}-Android.apk"
+      - name: Verifica certificato e prepara APK
+        env:
+          BAT_ANDROID_SIGNING_SHA1: ${{ vars.BAT_ANDROID_SIGNING_SHA1 }}
+        run: |
+          set -euo pipefail
+          APK="Android/app/build/outputs/apk/release/app-release.apk"
+          bash scripts/check_android_signature.sh "$APK" "$BAT_ANDROID_SIGNING_SHA1"
+          cp "$APK" "BAT-tv-1.0.${GITHUB_RUN_NUMBER}-Android.apk"
+      - name: Rimuovi keystore dal runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/bat-tv-signing.p12"
       - uses: actions/upload-artifact@v6
         with:
           name: BAT-tv-Android
